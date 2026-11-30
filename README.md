@@ -33,7 +33,7 @@ JNest 是面向 **Windows 11 x64** 的开源桌面工具。它发现并管理本
 | [SelfContained](https://github.com/jingjial2018-beep/JuChuang/releases/download/v2.0.4/JNest-v2.0.4-SelfContained-win-x64.zip) | 自带 .NET 运行时，普通用户优先选择 |
 | [FrameworkDependent](https://github.com/jingjial2018-beep/JuChuang/releases/download/v2.0.4/JNest-v2.0.4-FrameworkDependent-win-x64.zip) | 需预先安装 .NET 10 Desktop Runtime x64 |
 
-解压后运行 `JNest.exe`，打开本机微信或 WhatsApp 桌面客户端，JNest 会扫描并接入主窗口。通过左侧列表切换账号，通过窗口菜单添加、接入或弹出客户端。两个 ZIP 的 SHA-256 校验值见 [v2.0.4 发布说明](https://github.com/jingjial2018-beep/JuChuang/releases/tag/v2.0.4)。
+解压后运行 `JNest.exe`，打开本机微信或 WhatsApp 桌面客户端，JNest 会自动扫描并接入主窗口。**添加微信、添加 WhatsApp 和手动扫描客户端的入口都在窗口右上角的三横线菜单中**；需要重新接入时，可在同一菜单选择“全部接入”。接入后通过左侧列表切换账号。工作区空白页所说的“添加微信”也指这个菜单，目前顶部没有单独的添加按钮。两个 ZIP 的 SHA-256 校验值见 [v2.0.4 发布说明](https://github.com/jingjial2018-beep/JuChuang/releases/tag/v2.0.4)。
 
 JNest 建议与客户端以相同的普通用户权限运行；若客户端以管理员身份运行，跨进程窗口操作也可能要求 JNest 使用相同权限。发布包尚未进行商业代码签名，首次运行若出现 Windows SmartScreen 提示，请核对下载来源和发布说明中的哈希。
 
