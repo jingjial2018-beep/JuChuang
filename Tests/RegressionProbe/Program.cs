@@ -44,8 +44,9 @@ internal static class Program
                 await Run("Toast and second launch use complete tray restore", TrayRestore);
                 await Run("Settings dialog shows save failure and retry result", SettingsDialogFailure);
                 await Run("DND equal endpoints show all-day warning without changing policy", DndAllDayHint);
-                await Run("Main window uses the 1.618 outer-frame ratio", MainWindowAspectRatio);
-                await Run("Status clock shows equal-spaced date, weekday and seconds", StatusClock);
+                await Run("Main window frame and workspace ratios", MainWindowAspectRatio);
+                await Run("Sidebar collapse sizes the frame to a 1.50 client ratio", SidebarCollapseFrame);
+                await Run("Status bar shows date and weekday only", StatusClock);
                 await Run("Exit dialog buttons share the About dialog interaction style", ExitDialogButtonStyle);
                 await Run("Password dialog collapses empty error space", PasswordDialogSpacing);
                 await Run("Detached account removal leaves its process running", DetachedAccountRemoval);
@@ -441,14 +442,36 @@ internal static class Program
             root.Measure(new Size(window.Width, window.Height));
             root.Arrange(new Rect(0, 0, window.Width, window.Height));
             var outerRatio = window.Width / window.Height;
-            Assert(window.Width == 1285 && window.Height == 842,
-                $"main window dimensions are {window.Width}x{window.Height}, expected 1285x842 DIP");
-            Assert(Math.Abs(outerRatio - (1285.0 / 842.0)) < 0.001,
-                $"main window ratio is {outerRatio:F4}, expected 1.5261");
+            Assert(window.Width == 1285 && window.Height == 810,
+                $"main window dimensions are {window.Width}x{window.Height}, expected 1285x810 DIP");
+            Assert(Math.Abs(outerRatio - (1285.0 / 810.0)) < 0.001,
+                $"main window ratio is {outerRatio:F4}, expected 1.5864");
             var clientRatio = client.ActualWidth / client.ActualHeight;
             Assert(clientRatio is > 1.35 and < 1.41,
-                $"native client ratio is {clientRatio:F4}; the 1.526 outer frame did not preserve its workspace bounds");
+                $"native client ratio is {clientRatio:F4}; the 1.586 outer frame did not preserve its workspace bounds");
             Assert(sidebar.Width.Value == 280, "the account sidebar lost its readable width");
+        }
+        finally { CloseWithoutPrompt(window); }
+        return Task.CompletedTask;
+    }
+
+    private static Task SidebarCollapseFrame()
+    {
+        EnsureResources();
+        var window = (Window)Activator.CreateInstance(typeof(App).Assembly.GetType("JuChuang.MainWindow")!)!;
+        try
+        {
+            var sidebar = (System.Windows.Controls.ColumnDefinition)Field(window, "SidebarColumn")!;
+            Call(window, "SidebarToggle_Click", window, new RoutedEventArgs());
+            Assert(sidebar.Width.Value == 64, "sidebar did not collapse to the 64 DIP rail");
+            // Client height is 810 - 44 - 32 = 734; at the 1.50 target the
+            // client is 1101 wide, so the collapsed frame is 1101 + 64 = 1165.
+            Assert(window.Width == 1165,
+                $"collapsed frame width is {window.Width}, expected 1165 DIP (client 1101x734 at 1.50)");
+            Call(window, "SidebarToggle_Click", window, new RoutedEventArgs());
+            Assert(sidebar.Width.Value == 280, "sidebar did not expand back to 280 DIP");
+            Assert(window.Width == 1285,
+                $"expanded frame width is {window.Width}, expected the restored 1285 DIP");
         }
         finally { CloseWithoutPrompt(window); }
         return Task.CompletedTask;

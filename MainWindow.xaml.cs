@@ -48,6 +48,9 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     private bool _isTitleBarInteraction;
     private bool _isSidebarCollapsed;
     private bool _sidebarCollapsedBeforeMaximize;
+    private double _collapseRestoreWidth;
+    private double _collapseRestoreLeft;
+    private double _collapsedAppliedWidth;
     private bool _wasMaximized;
     public bool IsSidebarCollapsed
     {
@@ -224,7 +227,49 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     private void SidebarToggle_Click(object sender, RoutedEventArgs e)
     {
         if (WindowState == WindowState.Maximized) return;
-        SetSidebarCollapsed(!IsSidebarCollapsed);
+        var collapsing = !IsSidebarCollapsed;
+        SetSidebarCollapsed(collapsing);
+        AdjustFrameForSidebar(collapsing);
+    }
+
+    // Collapse-only frame sizing. Collapsing narrows the frame until the
+    // hosted client is 1.50x as wide as it is tall (client height = frame
+    // height - 44 title - 32 status bar), so the client lands between the
+    // old full-shrink frame (too square) and the unstretched 1.66 width
+    // (too wide). The right edge stays anchored. Expanding restores the
+    // exact pre-collapse geometry, or re-adds the applied shrink when the
+    // user resized the window while collapsed. Only the toggle handler
+    // calls this: the maximize/restore path through SetSidebarCollapsed
+    // must never resize the frame.
+    private void AdjustFrameForSidebar(bool collapsing)
+    {
+        if (WindowState != WindowState.Normal) return;
+        if (collapsing)
+        {
+            var targetWidth = Math.Round((Height - 76) * 1.50) + 64;
+            var newWidth = Math.Min(Width, Math.Max(MinWidth, targetWidth));
+            if (newWidth >= Width) { _collapsedAppliedWidth = 0; return; }
+            _collapseRestoreWidth = Width;
+            _collapseRestoreLeft = Left;
+            Width = newWidth;
+            Left += _collapseRestoreWidth - newWidth;
+            _collapsedAppliedWidth = Width;
+        }
+        else if (_collapsedAppliedWidth > 0)
+        {
+            if (Math.Abs(Width - _collapsedAppliedWidth) < 0.5)
+            {
+                Width = _collapseRestoreWidth;
+                Left = _collapseRestoreLeft;
+            }
+            else
+            {
+                var shrink = _collapseRestoreWidth - _collapsedAppliedWidth;
+                Width += shrink;
+                Left -= shrink;
+            }
+            _collapsedAppliedWidth = 0;
+        }
     }
 
     private void SetSidebarCollapsed(bool collapsed)
@@ -239,8 +284,9 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         // No tooltip: it could overflow the window when the sidebar is collapsed.
         SidebarToggleButton.HorizontalAlignment = collapsed ? HorizontalAlignment.Center : HorizontalAlignment.Right;
         SidebarToggleButton.Margin = collapsed ? new Thickness(0) : new Thickness(0, 0, 10, 0);
-        // The outer frame never moves or resizes: the hosted workspace absorbs
-        // the 216 DIP difference, and the overlay reflow below repositions the
+        // Frame sizing for a collapse lives in AdjustFrameForSidebar (toggle
+        // path only); this method stays frame-neutral so maximize/restore
+        // never resize the window. The overlay reflow below repositions the
         // client into the resized workspace.
         QueueOverlayBoundsUpdate();
     }
@@ -780,12 +826,6 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
         var index = Entries.IndexOf(entry);
         entry.DisplayName = index >= 0 ? $"微信 {index + 1}" : "微信";
-
-        if (ReferenceEquals(entry, SelectedEntry))
-        {
-            CurrentTitleText.Text = entry.DisplayName;
-            RefreshSelectedProfileStatus(entry);
-        }
     }
 
     // A HWND can be recycled or rebound after a WeChat window transition.
@@ -1606,34 +1646,6 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         }
     }
 
-    private string BuildCurrentStatusText(ClientWindowEntry entry, string baseText)
-    {
-        if (entry.Kind != ClientKind.WeChat || baseText != "已接入")
-            return baseText;
-        if (entry.SessionState == ClientSessionState.Login)
-            return "已接入 · 等待登录";
-        if (entry.SessionState != ClientSessionState.Main
-            || entry.ProfileState == AccountProfileState.NotApplicable
-            || string.IsNullOrWhiteSpace(entry.ProfileStatusText))
-            return baseText;
-        return $"{baseText} · {entry.ProfileStatusText}";
-    }
-
-    private void RefreshSelectedProfileStatus(ClientWindowEntry entry)
-    {
-        if (_isPreviewMode
-            || !ReferenceEquals(entry, SelectedEntry)
-            || entry.Handle == IntPtr.Zero
-            || !NativeMethods.IsWindow(entry.Handle))
-        {
-            return;
-        }
-
-        CurrentStatusText.Text = entry.IsAttached
-            ? BuildCurrentStatusText(entry, "已接入")
-            : BuildCurrentStatusText(entry, "当前为独立窗口");
-    }
-
     private void ShowSelectedEntry()
     {
         if (IsJNestProtected) return;
@@ -1641,19 +1653,12 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         if (entry is null)
         {
             SetEmptyState("还没有接入客户端窗口", "点击顶部“添加微信”或“添加 WhatsApp”，程序会自动发现并嵌入本地客户端。");
-            CurrentTitleText.Text = "等待客户端";
-            CurrentStatusText.Text = "尚未接入";
-            CurrentStatusDot.Fill = new SolidColorBrush(Color.FromRgb(148, 163, 184));
             PopOutButton.IsEnabled = false;
             return;
         }
 
-        CurrentTitleText.Text = entry.DisplayName;
-        CurrentStatusDot.Fill = entry.StatusBrush;
-
         if (_isPreviewMode || entry.Handle == IntPtr.Zero)
         {
-            CurrentStatusText.Text = "界面预览";
             PopOutButton.IsEnabled = false;
             SetEmptyState(
                 $"{entry.DisplayName} · 预览",
@@ -1663,7 +1668,6 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
         if (!NativeMethods.IsWindow(entry.Handle))
         {
-            CurrentStatusText.Text = "窗口已关闭";
             PopOutButton.IsEnabled = false;
             SetEmptyState("客户端窗口已关闭", "重新打开客户端后，JNest会尝试把它接回原来的位置。");
             return;
@@ -1672,15 +1676,12 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         PopOutButton.IsEnabled = true;
         if (!entry.IsAttached)
         {
-            CurrentStatusText.Text = BuildCurrentStatusText(entry, "当前为独立窗口");
             PopOutButtonText.Text = "嵌入窗口";
             WindowHost.HideAll();
             SetEmptyState("窗口已弹出到桌面", "点击顶部“嵌入窗口”即可把它放回JNest。");
             return;
         }
 
-        CurrentStatusText.Text = BuildCurrentStatusText(entry,
-            entry.Status == "接入异常" ? "接入异常" : "已接入");
         PopOutButtonText.Text = "弹出窗口";
         EmptyState.Visibility = Visibility.Collapsed;
         WindowHost.Visibility = Visibility.Visible;
@@ -1691,7 +1692,6 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         if (showVerified && entry.Status == "接入异常")
         {
             entry.Status = "已接入";
-            CurrentStatusText.Text = BuildCurrentStatusText(entry, "已接入");
         }
         UpdateWindowCount();
         SyncWeChatLoginPrompts();
@@ -1934,14 +1934,6 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
         if (newCount > 0) ApplySavedAccountOrder();
         UpdateWindowCount();
-        if (SelectedEntry is { } selected)
-        {
-            CurrentStatusDot.Fill = selected.StatusBrush;
-            if (!IsVerifiedClientWindow(selected))
-                CurrentStatusText.Text = selected.IsOnline ? "窗口切换中" : "窗口已关闭";
-            else
-                RefreshSelectedProfileStatus(selected);
-        }
 
         return (candidates.Length, newCount);
     }
@@ -2114,8 +2106,6 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         if (!verified && entry.Status != "接入异常")
             DiagnosticLogService.WriteAccountEvent(entry, "host-refresh-confirmed-failure");
         entry.Status = verified ? "已接入" : "接入异常";
-        CurrentStatusText.Text = BuildCurrentStatusText(entry,
-            verified ? "已接入" : "窗口显示异常");
         UpdateWindowCount();
     }
 
@@ -2197,11 +2187,6 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             entry.DisplayName = account.DisplayName;
         }
 
-        if (ReferenceEquals(entry, SelectedEntry))
-        {
-            CurrentTitleText.Text = entry.DisplayName;
-        }
-
         ApplySavedAccountOrder();
 
         if (_profilesByIdentity.TryGetValue(account.Key, out var cachedProfile))
@@ -2217,7 +2202,6 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             entry.ProfileState = AccountProfileState.ReadyFromCache;
             entry.ProfileDiagnosticCode = "ProfileCache";
             entry.ProfileDiagnosticDetail = "当前显示的是JNest上一次确认过的本地账号资料，后台会继续尝试读取最新资料。";
-            RefreshSelectedProfileStatus(entry);
             DiagnosticLogService.WriteAccountEvent(entry, "profile-cache-restored");
         }
     }
@@ -2275,14 +2259,11 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             entry.AvatarPath = null;
             entry.HasCustomName = false;
             entry.DisplayName = "微信 · 身份待验证";
-            if (ReferenceEquals(entry, SelectedEntry))
-                CurrentTitleText.Text = entry.DisplayName;
         }
         entry.ProfileDiagnosticCode = stage == WeChatProfileFailureStage.None
             ? null
             : GetProfileDiagnosticLabel(stage);
         entry.ProfileDiagnosticDetail = detail;
-        RefreshSelectedProfileStatus(entry);
         DiagnosticLogService.WriteAccountEvent(entry, "profile-diagnostic");
     }
 
@@ -2467,7 +2448,6 @@ public partial class MainWindow : Window, INotifyPropertyChanged
                     other.ProfileState = AccountProfileState.WaitingForLocalData;
                     other.ProfileDiagnosticCode = "IdentityConflict";
                     other.ProfileDiagnosticDetail = "不同微信进程声明同一个账号，已撤回双方身份绑定。";
-                    RefreshSelectedProfileStatus(other);
                     ScheduleAccountResolutionRetry(other.ProcessId);
                 }
                 DiagnosticLogService.WriteActivityEvent("wechat-identity-conflict-both-isolated", processId);
@@ -2479,7 +2459,6 @@ public partial class MainWindow : Window, INotifyPropertyChanged
                 entry.ProfileState = AccountProfileState.WaitingForLocalData;
                 entry.ProfileDiagnosticCode = "IdentityConflict";
                 entry.ProfileDiagnosticDetail = "两个活动微信进程声明了同一账号，等待独立验证。";
-                RefreshSelectedProfileStatus(entry);
                 ScheduleAccountResolutionRetry(processId);
                 return;
             }
@@ -2514,7 +2493,6 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             _accountResolutionRetryAfter.Remove(processId);
             _accountResolutionFailures.Remove(processId);
             ApplyWeChatAccountIdentity(entry, account);
-            RefreshSelectedProfileStatus(entry);
             DiagnosticLogService.WriteAccountEvent(entry, "profile-live-resolved");
         }
         catch (Exception ex)
@@ -2525,7 +2503,6 @@ public partial class MainWindow : Window, INotifyPropertyChanged
                 entry.ProfileState = AccountProfileState.Error;
                 entry.ProfileDiagnosticCode = "ProfileReadException";
                 entry.ProfileDiagnosticDetail = ex.GetType().Name + ": " + ex.Message;
-                RefreshSelectedProfileStatus(entry);
                 DiagnosticLogService.WriteAccountEvent(entry, "profile-read-exception");
                 ScheduleAccountResolutionRetry(processId);
             }
@@ -2580,12 +2557,6 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             entry.DisplayName = profile.Nickname;
         }
         entry.AvatarPath = profile.AvatarPath;
-
-        if (ReferenceEquals(entry, SelectedEntry))
-        {
-            CurrentTitleText.Text = entry.DisplayName;
-            RefreshSelectedProfileStatus(entry);
-        }
     }
 
     private bool ForceRefreshWeChatProfile(ClientWindowEntry entry)
@@ -2617,11 +2588,6 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         entry.ProfileDiagnosticCode = null;
         entry.ProfileDiagnosticDetail = "手动同步已启动，正在验证当前微信进程的账号资料。";
         entry.DisplayName = "微信 · 资料同步中";
-        if (ReferenceEquals(entry, SelectedEntry))
-        {
-            CurrentTitleText.Text = entry.DisplayName;
-            RefreshSelectedProfileStatus(entry);
-        }
 
         DiagnosticLogService.WriteActivityEvent("wechat-profile-manual-resync-requested", pid);
         var preferred = ClientMetadataService.RankWeChatAccountsForProcess(pid).FirstOrDefault();
@@ -2652,11 +2618,6 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         {
             _settings.AccountNamesByIdentity[entry.IdentityKey] = entry.DisplayName;
             saved = TrySaveSettings();
-        }
-
-        if (ReferenceEquals(entry, SelectedEntry))
-        {
-            CurrentTitleText.Text = entry.DisplayName;
         }
 
         if (saved)
