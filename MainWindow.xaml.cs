@@ -125,7 +125,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         var culture = System.Globalization.CultureInfo.GetCultureInfo("zh-CN");
         // Date and short weekday only, e.g. "11月30日 周一": no year, no
         // zero-padding, no time of day, so the status bar stays quiet.
-        LocalDateText.Text = now.ToString("M月d日", culture) + " " + now.ToString("ddd", culture);
+        LocalDateText.Text = now.ToString("M月d日", culture) + " " + now.ToString("dddd", culture);
     }
     private string? _pendingStatusText;
     private ClientWindowEntry? _pendingMessageEntry;

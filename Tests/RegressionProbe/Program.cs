@@ -485,8 +485,8 @@ internal static class Program
         {
             Call(window, "UpdateLocalClock");
             var date = (TextBlock)Field(window, "LocalDateText")!;
-            Assert(System.Text.RegularExpressions.Regex.IsMatch(date.Text, @"^\d{1,2}月\d{1,2}日 周[一二三四五六日]$"),
-                "status date should read like 11月30日 周一 (short weekday, one space, no time)");
+            Assert(System.Text.RegularExpressions.Regex.IsMatch(date.Text, @"^\d{1,2}月\d{1,2}日 星期[一二三四五六日]$"),
+                "status date should read like 11月30日 星期一 (full weekday, one space, no time)");
             Assert(window.FindName("LocalWeekdayText") is null && window.FindName("LocalTimeText") is null,
                 "status bar should carry a single date/weekday text and no clock");
             Assert(date.FontSize == 13 && date.Foreground.ToString() == "#FF596273",
