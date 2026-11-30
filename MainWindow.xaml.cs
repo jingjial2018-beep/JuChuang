@@ -2183,9 +2183,14 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             .OrderByDescending(entry => IsVerifiedClientWindow(entry))
             .Select(entry => entry.ClientVersion)
             .FirstOrDefault();
-        SidebarWeChatVersionText.Text = string.IsNullOrWhiteSpace(version)
-            ? "本机微信 · 未检测"
-            : $"本机微信 · {version}";
+        if (string.IsNullOrWhiteSpace(version))
+        {
+            SidebarWeChatVersionText.Text = "本机微信版本：未检测到";
+            return;
+        }
+
+        var normalizedVersion = version.Trim().TrimStart('v', 'V');
+        SidebarWeChatVersionText.Text = $"本机微信版本：v{normalizedVersion}";
     }
 
     private void LoadPreviewEntries()
