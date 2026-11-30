@@ -491,6 +491,8 @@ internal static class Program
                 window.GetType().GetProperty("Entries")!.GetValue(window)!;
             Assert(footer.Visibility == Visibility.Visible,
                 "WeChat version footer should be visible while the sidebar is expanded");
+            Assert(footer.BorderThickness == new Thickness(0),
+                "divider above the WeChat version footer should be removed");
             Assert(versionText.Text == "本机微信版本：未检测到",
                 "missing WeChat version should use the 未检测 fallback");
 
