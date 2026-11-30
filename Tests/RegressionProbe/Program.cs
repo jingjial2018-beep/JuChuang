@@ -533,7 +533,7 @@ internal static class Program
         };
         try
         {
-            Assert(dialog.Width == 540 && dialog.Height == 392,
+            Assert(dialog.Width == 540 && dialog.Height == 424,
                 "About dialog dimensions changed");
             var description = (TextBlock)Field(dialog, "AboutDescriptionText")!;
             var heading = (TextBlock)Field(dialog, "AboutPrivacyHeadingText")!;
