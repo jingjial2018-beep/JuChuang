@@ -46,6 +46,7 @@ internal static class Program
                 await Run("DND equal endpoints show all-day warning without changing policy", DndAllDayHint);
                 await Run("Main window frame and workspace ratios", MainWindowAspectRatio);
                 await Run("Sidebar collapse sizes the frame to a 1.50 client ratio", SidebarCollapseFrame);
+                await Run("Sidebar footer shows the detected local WeChat version only while expanded", SidebarWeChatVersionFooter);
                 await Run("Status bar shows date and weekday only", StatusClock);
                 await Run("Exit dialog buttons share the About dialog interaction style", ExitDialogButtonStyle);
                 await Run("Password dialog collapses empty error space", PasswordDialogSpacing);
@@ -472,6 +473,47 @@ internal static class Program
             Assert(sidebar.Width.Value == 280, "sidebar did not expand back to 280 DIP");
             Assert(window.Width == 1285,
                 $"expanded frame width is {window.Width}, expected the restored 1285 DIP");
+        }
+        finally { CloseWithoutPrompt(window); }
+        return Task.CompletedTask;
+    }
+
+    private static Task SidebarWeChatVersionFooter()
+    {
+        EnsureResources();
+        var window = (Window)Activator.CreateInstance(typeof(App).Assembly.GetType("JuChuang.MainWindow")!)!;
+        try
+        {
+            var footer = (Border)Field(window, "SidebarWeChatVersionFooter")!;
+            var versionText = (TextBlock)Field(window, "SidebarWeChatVersionText")!;
+            var entries = (System.Collections.ObjectModel.ObservableCollection<ClientWindowEntry>)
+                window.GetType().GetProperty("Entries")!.GetValue(window)!;
+            Assert(footer.Visibility == Visibility.Visible,
+                "WeChat version footer should be visible while the sidebar is expanded");
+            Assert(versionText.Text == "本机微信 · 未检测",
+                "missing WeChat version should use the 未检测 fallback");
+
+            var wechat = new ClientWindowEntry(new IntPtr(1), 1, "WeChat", "WeChat",
+                ClientKind.WeChat, "测试微信", "4.2.0.12");
+            var whatsApp = new ClientWindowEntry(new IntPtr(2), 2, "WhatsApp", "WhatsApp",
+                ClientKind.WhatsApp, "测试 WhatsApp", "9.9.9");
+            entries.Add(wechat);
+            entries.Add(whatsApp);
+            Call(window, "UpdateSidebarWeChatVersion");
+            Assert(versionText.Text == "本机微信 · 4.2.0.12",
+                "footer did not select the detected WeChat version or included another client");
+
+            Call(window, "SidebarToggle_Click", window, new RoutedEventArgs());
+            Assert(footer.Visibility == Visibility.Collapsed,
+                "WeChat version footer remained visible while the sidebar was collapsed");
+            Call(window, "SidebarToggle_Click", window, new RoutedEventArgs());
+            Assert(footer.Visibility == Visibility.Visible,
+                "WeChat version footer did not return when the sidebar expanded");
+
+            entries.Remove(wechat);
+            Call(window, "UpdateSidebarWeChatVersion");
+            Assert(versionText.Text == "本机微信 · 未检测",
+                "footer did not return to 未检测 when no WeChat version remained");
         }
         finally { CloseWithoutPrompt(window); }
         return Task.CompletedTask;
