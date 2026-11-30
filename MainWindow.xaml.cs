@@ -2170,7 +2170,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         var online = Entries.Count(IsVerifiedClientWindow);
         var attached = Entries.Count(entry => entry.IsAttached
             && entry.Status != "接入异常" && IsVerifiedClientWindow(entry));
-        WindowCountText.Text = $"发现 {online} 个窗口 · 已接入 {attached} 个";
+        WindowCountText.Text = $"发现 {online} 个窗口 • 已接入 {attached} 个";
     }
 
     private void LoadPreviewEntries()

@@ -489,7 +489,7 @@ internal static class Program
                 "status date should read like 11月30日 周一 (short weekday, one space, no time)");
             Assert(window.FindName("LocalWeekdayText") is null && window.FindName("LocalTimeText") is null,
                 "status bar should carry a single date/weekday text and no clock");
-            Assert(date.FontSize == 12 && date.Foreground.ToString() == "#FF6B6B76",
+            Assert(date.FontSize == 13 && date.Foreground.ToString() == "#FF596273",
                 "status date typography changed");
             Assert(window.FindName("LocalDateTimeSeparatorText") is null,
                 "status clock still contains a separator");

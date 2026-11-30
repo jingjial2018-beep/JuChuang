@@ -566,7 +566,7 @@
                                 <TextBlock x:Name="CurrentStatusText" Text="尚未接入" FontSize="12"
                                            Foreground="{StaticResource SecondaryTextBrush}" VerticalAlignment="Center" />
                             </StackPanel>
-                            <TextBlock Grid.Column="1" Text="本地管理 · 不读取聊天消息正文"
+                            <TextBlock Grid.Column="1" Text="本地管理 • 不读取聊天消息正文"
                                        FontSize="13" Foreground="#667085"
                                        VerticalAlignment="Center" TextAlignment="Right" />
                         </Grid>
@@ -610,8 +610,8 @@
                     </StackPanel>
                     <TextBlock x:Name="StatusMessageText" Grid.Column="1" Margin="20,0" FontSize="13"
                                Foreground="#667085" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
-                    <TextBlock x:Name="LocalDateText" Grid.Column="2" FontSize="12" FontWeight="Normal"
-                               Foreground="#6B6B76" FontFamily="Microsoft YaHei UI"
+                    <TextBlock x:Name="LocalDateText" Grid.Column="2" FontSize="13" FontWeight="Normal"
+                               Foreground="{StaticResource SecondaryTextBrush}" FontFamily="Microsoft YaHei UI"
                                HorizontalAlignment="Right" VerticalAlignment="Center" />
                 </Grid>
             </Border>
