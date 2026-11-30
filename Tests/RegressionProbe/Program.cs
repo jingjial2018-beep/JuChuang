@@ -462,23 +462,12 @@ internal static class Program
         {
             Call(window, "UpdateLocalClock");
             var date = (TextBlock)Field(window, "LocalDateText")!;
-            var weekday = (TextBlock)Field(window, "LocalWeekdayText")!;
-            var time = (TextBlock)Field(window, "LocalTimeText")!;
-            Assert(System.Text.RegularExpressions.Regex.IsMatch(date.Text, @"^\d{1,2}月\d{1,2}日$"),
-                "status date format changed");
-            Assert(System.Text.RegularExpressions.Regex.IsMatch(weekday.Text, @"^星期[一二三四五六日]$"),
-                "status weekday should use 星期几");
-            Assert(System.Text.RegularExpressions.Regex.IsMatch(time.Text, @"^\d{2}:\d{2}:\d{2}$"),
-                "status time omitted seconds");
-            Assert(date.FontSize == weekday.FontSize && weekday.FontSize == time.FontSize
-                && date.FontWeight == weekday.FontWeight && weekday.FontWeight == time.FontWeight
-                && date.FontFamily.Source == weekday.FontFamily.Source
-                && weekday.FontFamily.Source == time.FontFamily.Source
-                && date.Foreground.ToString() == weekday.Foreground.ToString()
-                && weekday.Foreground.ToString() == time.Foreground.ToString(),
-                "status clock typography is inconsistent");
-            Assert(weekday.Margin.Left == time.Margin.Left && weekday.Margin.Left == 16,
-                "status clock spacing differs between date, weekday and time");
+            Assert(System.Text.RegularExpressions.Regex.IsMatch(date.Text, @"^\d{1,2}月\d{1,2}日 周[一二三四五六日]$"),
+                "status date should read like 11月30日 周一 (short weekday, one space, no time)");
+            Assert(window.FindName("LocalWeekdayText") is null && window.FindName("LocalTimeText") is null,
+                "status bar should carry a single date/weekday text and no clock");
+            Assert(date.FontSize == 12 && date.Foreground.ToString() == "#FF6B6B76",
+                "status date typography changed");
             Assert(window.FindName("LocalDateTimeSeparatorText") is null,
                 "status clock still contains a separator");
         }

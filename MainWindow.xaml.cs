@@ -113,15 +113,16 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     }
 
     private readonly DispatcherTimer _statusResetTimer = new() { Interval = TimeSpan.FromSeconds(3) };
-    private readonly DispatcherTimer _clockTimer = new() { Interval = TimeSpan.FromSeconds(1) };
+    // The status bar shows the date only, so a one-minute tick is enough to
+    // roll the date over at midnight; no per-second clock refresh is needed.
+    private readonly DispatcherTimer _clockTimer = new() { Interval = TimeSpan.FromMinutes(1) };
     private void UpdateLocalClock()
     {
         var now = DateTimeOffset.Now;
-        LocalDateText.Text = now.ToString("M月d日",
-            System.Globalization.CultureInfo.GetCultureInfo("zh-CN"));
-        LocalWeekdayText.Text = now.ToString("dddd",
-            System.Globalization.CultureInfo.GetCultureInfo("zh-CN"));
-        LocalTimeText.Text = now.ToString("HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture);
+        var culture = System.Globalization.CultureInfo.GetCultureInfo("zh-CN");
+        // Date and short weekday only, e.g. "11月30日 周一": no year, no
+        // zero-padding, no time of day, so the status bar stays quiet.
+        LocalDateText.Text = now.ToString("M月d日", culture) + " " + now.ToString("ddd", culture);
     }
     private string? _pendingStatusText;
     private ClientWindowEntry? _pendingMessageEntry;
@@ -223,13 +224,12 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     private void SidebarToggle_Click(object sender, RoutedEventArgs e)
     {
         if (WindowState == WindowState.Maximized) return;
-        SetSidebarCollapsed(!IsSidebarCollapsed, resizeNormalWindow: true);
+        SetSidebarCollapsed(!IsSidebarCollapsed);
     }
 
-    private void SetSidebarCollapsed(bool collapsed, bool resizeNormalWindow)
+    private void SetSidebarCollapsed(bool collapsed)
     {
         if (IsSidebarCollapsed == collapsed) return;
-        const double difference = 216; // 280 DIP account list to 64 DIP avatar rail.
         IsSidebarCollapsed = collapsed;
         SidebarColumn.Width = new GridLength(collapsed ? 64 : 280);
         // Expanded avatar center: 42 DIP. Collapsed rail center: 32 DIP.
@@ -239,13 +239,9 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         // No tooltip: it could overflow the window when the sidebar is collapsed.
         SidebarToggleButton.HorizontalAlignment = collapsed ? HorizontalAlignment.Center : HorizontalAlignment.Right;
         SidebarToggleButton.Margin = collapsed ? new Thickness(0) : new Thickness(0, 0, 10, 0);
-        if (resizeNormalWindow && WindowState == WindowState.Normal)
-        {
-            var delta = collapsed ? -difference : difference;
-            Width += delta;
-            // Preserve the window's right edge and the hosted client's screen coordinates.
-            Left -= delta;
-        }
+        // The outer frame never moves or resizes: the hosted workspace absorbs
+        // the 216 DIP difference, and the overlay reflow below repositions the
+        // client into the resized workspace.
         QueueOverlayBoundsUpdate();
     }
 
@@ -256,7 +252,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             if (!_wasMaximized)
                 _sidebarCollapsedBeforeMaximize = IsSidebarCollapsed;
             _wasMaximized = true;
-            SetSidebarCollapsed(false, resizeNormalWindow: false);
+            SetSidebarCollapsed(false);
             SidebarToggleButton.IsEnabled = false;
             SidebarToggleButton.Visibility = Visibility.Collapsed;
         }
@@ -267,7 +263,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             if (_wasMaximized)
             {
                 _wasMaximized = false;
-                SetSidebarCollapsed(_sidebarCollapsedBeforeMaximize, resizeNormalWindow: false);
+                SetSidebarCollapsed(_sidebarCollapsedBeforeMaximize);
             }
         }
         UpdateMaximizeGlyph();

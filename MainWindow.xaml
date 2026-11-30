@@ -610,16 +610,9 @@
                     </StackPanel>
                     <TextBlock x:Name="StatusMessageText" Grid.Column="1" Margin="20,0" FontSize="13"
                                Foreground="#667085" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
-                    <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
-                        <TextBlock x:Name="LocalDateText" FontSize="13" FontWeight="Normal"
-                                   Foreground="#667085" FontFamily="Microsoft YaHei UI" VerticalAlignment="Center" />
-                        <TextBlock x:Name="LocalWeekdayText" Margin="16,0,0,0" FontSize="13"
-                                   FontWeight="Normal" Foreground="#667085" FontFamily="Microsoft YaHei UI"
-                                   VerticalAlignment="Center" />
-                        <TextBlock x:Name="LocalTimeText" Margin="16,0,0,0" FontSize="13"
-                                   FontWeight="Normal" Foreground="#667085" FontFamily="Microsoft YaHei UI"
-                                   VerticalAlignment="Center" />
-                    </StackPanel>
+                    <TextBlock x:Name="LocalDateText" Grid.Column="2" FontSize="12" FontWeight="Normal"
+                               Foreground="#6B6B76" FontFamily="Microsoft YaHei UI"
+                               HorizontalAlignment="Right" VerticalAlignment="Center" />
                 </Grid>
             </Border>
             <!-- Separate full-content lock surface. Hosted native HWNDs must be parked
