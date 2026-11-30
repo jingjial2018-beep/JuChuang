@@ -47,6 +47,7 @@ internal static class Program
                 await Run("Main window frame and workspace ratios", MainWindowAspectRatio);
                 await Run("Sidebar collapse sizes the frame to a 1.50 client ratio", SidebarCollapseFrame);
                 await Run("Sidebar footer shows the detected local WeChat version only while expanded", SidebarWeChatVersionFooter);
+                await Run("About dialog copy fits without changing its fixed dimensions", AboutDialogContentAndLayout);
                 await Run("Status bar shows date and weekday only", StatusClock);
                 await Run("Exit dialog buttons share the About dialog interaction style", ExitDialogButtonStyle);
                 await Run("Password dialog collapses empty error space", PasswordDialogSpacing);
@@ -490,17 +491,17 @@ internal static class Program
                 window.GetType().GetProperty("Entries")!.GetValue(window)!;
             Assert(footer.Visibility == Visibility.Visible,
                 "WeChat version footer should be visible while the sidebar is expanded");
-            Assert(versionText.Text == "本机微信 · 未检测",
+            Assert(versionText.Text == "本机微信版本：未检测到",
                 "missing WeChat version should use the 未检测 fallback");
 
             var wechat = new ClientWindowEntry(new IntPtr(1), 1, "WeChat", "WeChat",
-                ClientKind.WeChat, "测试微信", "4.2.0.12");
+                ClientKind.WeChat, "测试微信", "v4.2.0.12");
             var whatsApp = new ClientWindowEntry(new IntPtr(2), 2, "WhatsApp", "WhatsApp",
                 ClientKind.WhatsApp, "测试 WhatsApp", "9.9.9");
             entries.Add(wechat);
             entries.Add(whatsApp);
             Call(window, "UpdateSidebarWeChatVersion");
-            Assert(versionText.Text == "本机微信 · 4.2.0.12",
+            Assert(versionText.Text == "本机微信版本：v4.2.0.12",
                 "footer did not select the detected WeChat version or included another client");
 
             Call(window, "SidebarToggle_Click", window, new RoutedEventArgs());
@@ -512,10 +513,52 @@ internal static class Program
 
             entries.Remove(wechat);
             Call(window, "UpdateSidebarWeChatVersion");
-            Assert(versionText.Text == "本机微信 · 未检测",
+            Assert(versionText.Text == "本机微信版本：未检测到",
                 "footer did not return to 未检测 when no WeChat version remained");
         }
         finally { CloseWithoutPrompt(window); }
+        return Task.CompletedTask;
+    }
+
+    private static Task AboutDialogContentAndLayout()
+    {
+        EnsureResources();
+        var dialog = new AboutDialog
+        {
+            Left = -32000,
+            Top = -32000,
+            ShowInTaskbar = false
+        };
+        try
+        {
+            Assert(dialog.Width == 540 && dialog.Height == 392,
+                "About dialog dimensions changed");
+            var description = (TextBlock)Field(dialog, "AboutDescriptionText")!;
+            var heading = (TextBlock)Field(dialog, "AboutPrivacyHeadingText")!;
+            var privacy = (TextBlock)Field(dialog, "AboutPrivacyText")!;
+            var platform = (TextBlock)Field(dialog, "WindowsPlatformText")!;
+            var confirm = (Button)Field(dialog, "AboutConfirmButton")!;
+            const string expectedDescription = "JNest 是 Windows 本地多账号窗口管理工具，统一管理微信与 WhatsApp 桌面客户端，支持账号切换、窗口恢复和未读提醒，简化多账号管理。";
+            const string expectedPrivacy = "JNest 基于 Windows 系统窗口能力运行，仅临时处理窗口识别、接入管理和状态提醒所需的信息。本工具不修改微信 / WhatsApp 原生客户端，不读取聊天正文，也不上传或云端同步聊天记录与联系人信息。所有消息交互都在原生客户端内完成，JNest 只负责窗口调度。";
+            Assert(description.Text == expectedDescription, "About product description does not match the approved copy");
+            Assert(heading.Text == "本地运行与隐私", "About privacy heading changed");
+            Assert(privacy.Text == expectedPrivacy, "About privacy copy does not match the approved copy");
+            Assert(heading.FontWeight == FontWeights.SemiBold,
+                "About privacy heading emphasis changed");
+
+            dialog.Show();
+            dialog.UpdateLayout();
+            Assert(description.ActualHeight > 0 && privacy.ActualHeight > 0,
+                "About description or privacy copy did not render");
+            var privacyBottom = privacy.TranslatePoint(new Point(0, privacy.ActualHeight), dialog).Y;
+            var platformTop = platform.TranslatePoint(new Point(0, 0), dialog).Y;
+            var buttonBottom = confirm.TranslatePoint(new Point(0, confirm.ActualHeight), dialog).Y;
+            Assert(privacyBottom <= platformTop,
+                "About privacy copy overlaps the Windows platform footer");
+            Assert(platformTop >= 0 && buttonBottom <= dialog.ActualHeight,
+                "About platform text or confirm button is outside the fixed dialog bounds");
+        }
+        finally { dialog.Close(); }
         return Task.CompletedTask;
     }
 
