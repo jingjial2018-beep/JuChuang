@@ -39,8 +39,8 @@
                 <Style x:Key="AboutConfirmStyle" TargetType="Button"
                        BasedOn="{StaticResource JNestDialogButtonStyle}"/>
             </Grid.Resources>
-            <TextBlock Text="Windows 11 · 64 位" FontSize="11.5" Foreground="#98A2B3" VerticalAlignment="Center"/>
-            <Button Content="确定" Width="112" Height="40" HorizontalAlignment="Right"
+            <TextBlock x:Name="WindowsPlatformText" Text="Windows 11 · 64 位" FontSize="11.5" Foreground="#98A2B3" VerticalAlignment="Center"/>
+            <Button x:Name="AboutConfirmButton" Content="确定" Width="112" Height="40" HorizontalAlignment="Right"
                     Style="{StaticResource AboutConfirmStyle}"
                     IsDefault="True" Click="Close_Click"/>
         </Grid>
