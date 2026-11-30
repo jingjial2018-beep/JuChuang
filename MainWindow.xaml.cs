@@ -123,7 +123,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     {
         var now = DateTimeOffset.Now;
         var culture = System.Globalization.CultureInfo.GetCultureInfo("zh-CN");
-        // Date and short weekday only, e.g. "11月30日 周一": no year, no
+        // Date and full weekday only, e.g. "11月30日 星期一": no year, no
         // zero-padding, no time of day, so the status bar stays quiet.
         LocalDateText.Text = now.ToString("M月d日", culture) + " " + now.ToString("dddd", culture);
     }
