@@ -7,7 +7,7 @@
         TextOptions.TextFormattingMode="Display"
         TextOptions.TextRenderingMode="Auto"
         Title="关于 JNest" Icon="Assets/app.ico"
-        Width="540" Height="392" ResizeMode="NoResize"
+        Width="540" Height="424" ResizeMode="NoResize"
         WindowStartupLocation="CenterOwner" Background="#FFFFFF" ShowInTaskbar="False"
         >
     <Grid Margin="28,24,28,20">
