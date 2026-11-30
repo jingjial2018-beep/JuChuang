@@ -373,6 +373,7 @@
                         <Grid.RowDefinitions>
                             <RowDefinition Height="48" />
                             <RowDefinition Height="*" />
+                            <RowDefinition Height="Auto" />
                         </Grid.RowDefinitions>
                         <Grid Grid.Row="0">
                             <TextBlock x:Name="SidebarHeading" Margin="20,0,48,0" FontSize="14" FontWeight="SemiBold"
@@ -462,9 +463,6 @@
                                             <TextBlock Text="{Binding DisplayName}" FontSize="14" FontWeight="Medium"
                                                        Foreground="{StaticResource PrimaryTextBrush}"
                                                        TextTrimming="CharacterEllipsis" ToolTip="{Binding DisplayName}" />
-                                            <TextBlock Text="{Binding ClientLabel}" Margin="0,2,0,0" FontSize="13"
-                                                       Foreground="{StaticResource SecondaryTextBrush}"
-                                                       TextTrimming="CharacterEllipsis" />
                                             <StackPanel Orientation="Horizontal" Margin="0,2,0,0">
                                                 <Ellipse Width="6" Height="6" Fill="{Binding StatusBrush}" VerticalAlignment="Center" />
                                                 <TextBlock Text="{Binding StatusSummary}" Margin="6,0,0,0" FontSize="13"
@@ -541,6 +539,22 @@
                                 </DataTemplate>
                             </ListBox.ItemTemplate>
                         </ListBox>
+                        <Border Grid.Row="2" BorderBrush="#DFE3E9" BorderThickness="0,1,0,0"
+                                Padding="20,10,12,11">
+                            <Border.Style>
+                                <Style TargetType="Border">
+                                    <Setter Property="Visibility" Value="Visible" />
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding IsSidebarCollapsed}" Value="True">
+                                            <Setter Property="Visibility" Value="Collapsed" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </Border.Style>
+                            <TextBlock x:Name="SidebarWeChatVersionText" Text="本机微信 · 未检测"
+                                       FontSize="13" Foreground="{StaticResource SecondaryTextBrush}"
+                                       TextTrimming="CharacterEllipsis" />
+                        </Border>
                     </Grid>
                 </Border>
 

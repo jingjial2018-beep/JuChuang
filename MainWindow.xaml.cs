@@ -2171,6 +2171,20 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         var attached = Entries.Count(entry => entry.IsAttached
             && entry.Status != "接入异常" && IsVerifiedClientWindow(entry));
         WindowCountText.Text = $"发现 {online} 个窗口 • 已接入 {attached} 个";
+        UpdateSidebarWeChatVersion();
+    }
+
+    private void UpdateSidebarWeChatVersion()
+    {
+        var version = Entries
+            .Where(entry => entry.Kind == ClientKind.WeChat
+                && !string.IsNullOrWhiteSpace(entry.ClientVersion))
+            .OrderByDescending(entry => IsVerifiedClientWindow(entry))
+            .Select(entry => entry.ClientVersion)
+            .FirstOrDefault();
+        SidebarWeChatVersionText.Text = string.IsNullOrWhiteSpace(version)
+            ? "本机微信 · 未检测"
+            : $"本机微信 · {version}";
     }
 
     private void LoadPreviewEntries()
@@ -2182,6 +2196,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         Entries.Add(CreatePreviewEntry(ClientKind.WeChat, "示例账号 B", "4.1.13.12"));
         Entries.Add(CreatePreviewEntry(ClientKind.WhatsApp, "WhatsApp"));
         WindowCountText.Text = "已接入 3 个窗口";
+        UpdateSidebarWeChatVersion();
         AccountsList.SelectedIndex = 1;
     }
 
