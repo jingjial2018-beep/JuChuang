@@ -44,8 +44,11 @@ internal static class Program
                 await Run("Toast and second launch use complete tray restore", TrayRestore);
                 await Run("Settings dialog shows save failure and retry result", SettingsDialogFailure);
                 await Run("DND equal endpoints show all-day warning without changing policy", DndAllDayHint);
-                await Run("Main window uses the 1.618 outer-frame ratio", MainWindowAspectRatio);
-                await Run("Status clock shows equal-spaced date, weekday and seconds", StatusClock);
+                await Run("Main window frame and workspace ratios", MainWindowAspectRatio);
+                await Run("Sidebar collapse sizes the frame to a 1.50 client ratio", SidebarCollapseFrame);
+                await Run("Sidebar footer shows the detected local WeChat version only while expanded", SidebarWeChatVersionFooter);
+                await Run("About dialog copy fits without changing its fixed dimensions", AboutDialogContentAndLayout);
+                await Run("Status bar shows date and weekday only", StatusClock);
                 await Run("Exit dialog buttons share the About dialog interaction style", ExitDialogButtonStyle);
                 await Run("Password dialog collapses empty error space", PasswordDialogSpacing);
                 await Run("Detached account removal leaves its process running", DetachedAccountRemoval);
@@ -454,6 +457,113 @@ internal static class Program
         return Task.CompletedTask;
     }
 
+    private static Task SidebarCollapseFrame()
+    {
+        EnsureResources();
+        var window = (Window)Activator.CreateInstance(typeof(App).Assembly.GetType("JuChuang.MainWindow")!)!;
+        try
+        {
+            var sidebar = (System.Windows.Controls.ColumnDefinition)Field(window, "SidebarColumn")!;
+            Call(window, "SidebarToggle_Click", window, new RoutedEventArgs());
+            Assert(sidebar.Width.Value == 64, "sidebar did not collapse to the 64 DIP rail");
+            // Client height is 842 - 44 - 32 - 32 = 734; at the 1.50 target the
+            // client is 1101 wide, so the collapsed frame is 1101 + 64 = 1165.
+            Assert(window.Width == 1165,
+                $"collapsed frame width is {window.Width}, expected 1165 DIP (client 1101x734 at 1.50)");
+            Call(window, "SidebarToggle_Click", window, new RoutedEventArgs());
+            Assert(sidebar.Width.Value == 280, "sidebar did not expand back to 280 DIP");
+            Assert(window.Width == 1285,
+                $"expanded frame width is {window.Width}, expected the restored 1285 DIP");
+        }
+        finally { CloseWithoutPrompt(window); }
+        return Task.CompletedTask;
+    }
+
+    private static Task SidebarWeChatVersionFooter()
+    {
+        EnsureResources();
+        var window = (Window)Activator.CreateInstance(typeof(App).Assembly.GetType("JuChuang.MainWindow")!)!;
+        try
+        {
+            var footer = (Border)Field(window, "SidebarWeChatVersionFooter")!;
+            var versionText = (TextBlock)Field(window, "SidebarWeChatVersionText")!;
+            var entries = (System.Collections.ObjectModel.ObservableCollection<ClientWindowEntry>)
+                window.GetType().GetProperty("Entries")!.GetValue(window)!;
+            Assert(footer.Visibility == Visibility.Visible,
+                "WeChat version footer should be visible while the sidebar is expanded");
+            Assert(footer.BorderThickness == new Thickness(0),
+                "divider above the WeChat version footer should be removed");
+            Assert(versionText.Text == "本机微信版本：未检测到",
+                "missing WeChat version should use the 未检测 fallback");
+
+            var wechat = new ClientWindowEntry(new IntPtr(1), 1, "WeChat", "WeChat",
+                ClientKind.WeChat, "测试微信", "v4.2.0.12");
+            var whatsApp = new ClientWindowEntry(new IntPtr(2), 2, "WhatsApp", "WhatsApp",
+                ClientKind.WhatsApp, "测试 WhatsApp", "9.9.9");
+            entries.Add(wechat);
+            entries.Add(whatsApp);
+            Call(window, "UpdateSidebarWeChatVersion");
+            Assert(versionText.Text == "本机微信版本：v4.2.0.12",
+                "footer did not select the detected WeChat version or included another client");
+
+            Call(window, "SidebarToggle_Click", window, new RoutedEventArgs());
+            Assert(footer.Visibility == Visibility.Collapsed,
+                "WeChat version footer remained visible while the sidebar was collapsed");
+            Call(window, "SidebarToggle_Click", window, new RoutedEventArgs());
+            Assert(footer.Visibility == Visibility.Visible,
+                "WeChat version footer did not return when the sidebar expanded");
+
+            entries.Remove(wechat);
+            Call(window, "UpdateSidebarWeChatVersion");
+            Assert(versionText.Text == "本机微信版本：未检测到",
+                "footer did not return to 未检测 when no WeChat version remained");
+        }
+        finally { CloseWithoutPrompt(window); }
+        return Task.CompletedTask;
+    }
+
+    private static Task AboutDialogContentAndLayout()
+    {
+        EnsureResources();
+        var dialog = new AboutDialog
+        {
+            Left = -32000,
+            Top = -32000,
+            ShowInTaskbar = false
+        };
+        try
+        {
+            Assert(dialog.Width == 540 && dialog.Height == 424,
+                "About dialog dimensions changed");
+            var description = (TextBlock)Field(dialog, "AboutDescriptionText")!;
+            var heading = (TextBlock)Field(dialog, "AboutPrivacyHeadingText")!;
+            var privacy = (TextBlock)Field(dialog, "AboutPrivacyText")!;
+            var platform = (TextBlock)Field(dialog, "WindowsPlatformText")!;
+            var confirm = (Button)Field(dialog, "AboutConfirmButton")!;
+            const string expectedDescription = "JNest 是 Windows 本地多账号窗口管理工具，统一管理微信与 WhatsApp 桌面客户端，支持账号切换、窗口恢复和未读提醒，简化多账号管理。";
+            const string expectedPrivacy = "JNest 基于 Windows 系统窗口能力运行，仅临时处理窗口识别、接入管理和状态提醒所需的信息。本工具不修改微信 / WhatsApp 原生客户端，不读取聊天正文，也不上传或云端同步聊天记录与联系人信息。所有消息交互都在原生客户端内完成，JNest 只负责窗口调度。";
+            Assert(description.Text == expectedDescription, "About product description does not match the approved copy");
+            Assert(heading.Text == "本地运行与隐私", "About privacy heading changed");
+            Assert(privacy.Text == expectedPrivacy, "About privacy copy does not match the approved copy");
+            Assert(heading.FontWeight == FontWeights.SemiBold,
+                "About privacy heading emphasis changed");
+
+            dialog.Show();
+            dialog.UpdateLayout();
+            Assert(description.ActualHeight > 0 && privacy.ActualHeight > 0,
+                "About description or privacy copy did not render");
+            var privacyBottom = privacy.TranslatePoint(new Point(0, privacy.ActualHeight), dialog).Y;
+            var platformTop = platform.TranslatePoint(new Point(0, 0), dialog).Y;
+            var buttonBottom = confirm.TranslatePoint(new Point(0, confirm.ActualHeight), dialog).Y;
+            Assert(privacyBottom <= platformTop,
+                $"About privacy copy overlaps the Windows platform footer (privacyBottom={privacyBottom:F1}, platformTop={platformTop:F1}, privacyHeight={privacy.ActualHeight:F1}, descriptionHeight={description.ActualHeight:F1}, dialog={dialog.ActualWidth:F1}x{dialog.ActualHeight:F1})");
+            Assert(platformTop >= 0 && buttonBottom <= dialog.ActualHeight,
+                "About platform text or confirm button is outside the fixed dialog bounds");
+        }
+        finally { dialog.Close(); }
+        return Task.CompletedTask;
+    }
+
     private static Task StatusClock()
     {
         EnsureResources();
@@ -462,23 +572,12 @@ internal static class Program
         {
             Call(window, "UpdateLocalClock");
             var date = (TextBlock)Field(window, "LocalDateText")!;
-            var weekday = (TextBlock)Field(window, "LocalWeekdayText")!;
-            var time = (TextBlock)Field(window, "LocalTimeText")!;
-            Assert(System.Text.RegularExpressions.Regex.IsMatch(date.Text, @"^\d{1,2}月\d{1,2}日$"),
-                "status date format changed");
-            Assert(System.Text.RegularExpressions.Regex.IsMatch(weekday.Text, @"^星期[一二三四五六日]$"),
-                "status weekday should use 星期几");
-            Assert(System.Text.RegularExpressions.Regex.IsMatch(time.Text, @"^\d{2}:\d{2}:\d{2}$"),
-                "status time omitted seconds");
-            Assert(date.FontSize == weekday.FontSize && weekday.FontSize == time.FontSize
-                && date.FontWeight == weekday.FontWeight && weekday.FontWeight == time.FontWeight
-                && date.FontFamily.Source == weekday.FontFamily.Source
-                && weekday.FontFamily.Source == time.FontFamily.Source
-                && date.Foreground.ToString() == weekday.Foreground.ToString()
-                && weekday.Foreground.ToString() == time.Foreground.ToString(),
-                "status clock typography is inconsistent");
-            Assert(weekday.Margin.Left == time.Margin.Left && weekday.Margin.Left == 16,
-                "status clock spacing differs between date, weekday and time");
+            Assert(System.Text.RegularExpressions.Regex.IsMatch(date.Text, @"^\d{1,2}月\d{1,2}日 星期[一二三四五六日]$"),
+                "status date should read like 11月30日 星期一 (full weekday, one space, no time)");
+            Assert(window.FindName("LocalWeekdayText") is null && window.FindName("LocalTimeText") is null,
+                "status bar should carry a single date/weekday text and no clock");
+            Assert(date.FontSize == 13 && date.Foreground.ToString() == "#FF596273",
+                "status date typography changed");
             Assert(window.FindName("LocalDateTimeSeparatorText") is null,
                 "status clock still contains a separator");
         }

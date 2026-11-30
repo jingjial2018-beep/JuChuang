@@ -48,6 +48,9 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     private bool _isTitleBarInteraction;
     private bool _isSidebarCollapsed;
     private bool _sidebarCollapsedBeforeMaximize;
+    private double _collapseRestoreWidth;
+    private double _collapseRestoreLeft;
+    private double _collapsedAppliedWidth;
     private bool _wasMaximized;
     public bool IsSidebarCollapsed
     {
@@ -113,15 +116,16 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     }
 
     private readonly DispatcherTimer _statusResetTimer = new() { Interval = TimeSpan.FromSeconds(3) };
-    private readonly DispatcherTimer _clockTimer = new() { Interval = TimeSpan.FromSeconds(1) };
+    // The status bar shows the date only, so a one-minute tick is enough to
+    // roll the date over at midnight; no per-second clock refresh is needed.
+    private readonly DispatcherTimer _clockTimer = new() { Interval = TimeSpan.FromMinutes(1) };
     private void UpdateLocalClock()
     {
         var now = DateTimeOffset.Now;
-        LocalDateText.Text = now.ToString("M月d日",
-            System.Globalization.CultureInfo.GetCultureInfo("zh-CN"));
-        LocalWeekdayText.Text = now.ToString("dddd",
-            System.Globalization.CultureInfo.GetCultureInfo("zh-CN"));
-        LocalTimeText.Text = now.ToString("HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture);
+        var culture = System.Globalization.CultureInfo.GetCultureInfo("zh-CN");
+        // Date and full weekday only, e.g. "11月30日 星期一": no year, no
+        // zero-padding, no time of day, so the status bar stays quiet.
+        LocalDateText.Text = now.ToString("M月d日", culture) + " " + now.ToString("dddd", culture);
     }
     private string? _pendingStatusText;
     private ClientWindowEntry? _pendingMessageEntry;
@@ -223,14 +227,56 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     private void SidebarToggle_Click(object sender, RoutedEventArgs e)
     {
         if (WindowState == WindowState.Maximized) return;
-        SetSidebarCollapsed(!IsSidebarCollapsed, resizeNormalWindow: true);
+        var collapsing = !IsSidebarCollapsed;
+        SetSidebarCollapsed(collapsing);
+        AdjustFrameForSidebar(collapsing);
     }
 
-    private void SetSidebarCollapsed(bool collapsed, bool resizeNormalWindow)
+    // Collapse-only frame sizing. Collapsing narrows the frame until the
+    // hosted client is 1.50x as wide as it is tall (client height = frame
+    // height - 44 title - 32 status header - 32 status bar), so the client
+    // lands between the old full-shrink frame (too square) and the
+    // unstretched 1.66 width (too wide). The right edge stays anchored.
+    // Expanding restores the exact pre-collapse geometry, or re-adds the
+    // applied shrink when the user resized the window while collapsed.
+    // Only the toggle handler calls this: the maximize/restore path
+    // through SetSidebarCollapsed must never resize the frame.
+    private void AdjustFrameForSidebar(bool collapsing)
+    {
+        if (WindowState != WindowState.Normal) return;
+        if (collapsing)
+        {
+            var targetWidth = Math.Round((Height - 108) * 1.50) + 64;
+            var newWidth = Math.Min(Width, Math.Max(MinWidth, targetWidth));
+            if (newWidth >= Width) { _collapsedAppliedWidth = 0; return; }
+            _collapseRestoreWidth = Width;
+            _collapseRestoreLeft = Left;
+            Width = newWidth;
+            Left += _collapseRestoreWidth - newWidth;
+            _collapsedAppliedWidth = Width;
+        }
+        else if (_collapsedAppliedWidth > 0)
+        {
+            if (Math.Abs(Width - _collapsedAppliedWidth) < 0.5)
+            {
+                Width = _collapseRestoreWidth;
+                Left = _collapseRestoreLeft;
+            }
+            else
+            {
+                var shrink = _collapseRestoreWidth - _collapsedAppliedWidth;
+                Width += shrink;
+                Left -= shrink;
+            }
+            _collapsedAppliedWidth = 0;
+        }
+    }
+
+    private void SetSidebarCollapsed(bool collapsed)
     {
         if (IsSidebarCollapsed == collapsed) return;
-        const double difference = 216; // 280 DIP account list to 64 DIP avatar rail.
         IsSidebarCollapsed = collapsed;
+        SidebarWeChatVersionFooter.Visibility = collapsed ? Visibility.Collapsed : Visibility.Visible;
         SidebarColumn.Width = new GridLength(collapsed ? 64 : 280);
         // Expanded avatar center: 42 DIP. Collapsed rail center: 32 DIP.
         // Keep the 30-DIP logo centered on the visible avatar column.
@@ -239,13 +285,10 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         // No tooltip: it could overflow the window when the sidebar is collapsed.
         SidebarToggleButton.HorizontalAlignment = collapsed ? HorizontalAlignment.Center : HorizontalAlignment.Right;
         SidebarToggleButton.Margin = collapsed ? new Thickness(0) : new Thickness(0, 0, 10, 0);
-        if (resizeNormalWindow && WindowState == WindowState.Normal)
-        {
-            var delta = collapsed ? -difference : difference;
-            Width += delta;
-            // Preserve the window's right edge and the hosted client's screen coordinates.
-            Left -= delta;
-        }
+        // Frame sizing for a collapse lives in AdjustFrameForSidebar (toggle
+        // path only); this method stays frame-neutral so maximize/restore
+        // never resize the window. The overlay reflow below repositions the
+        // client into the resized workspace.
         QueueOverlayBoundsUpdate();
     }
 
@@ -256,7 +299,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             if (!_wasMaximized)
                 _sidebarCollapsedBeforeMaximize = IsSidebarCollapsed;
             _wasMaximized = true;
-            SetSidebarCollapsed(false, resizeNormalWindow: false);
+            SetSidebarCollapsed(false);
             SidebarToggleButton.IsEnabled = false;
             SidebarToggleButton.Visibility = Visibility.Collapsed;
         }
@@ -267,7 +310,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             if (_wasMaximized)
             {
                 _wasMaximized = false;
-                SetSidebarCollapsed(_sidebarCollapsedBeforeMaximize, resizeNormalWindow: false);
+                SetSidebarCollapsed(_sidebarCollapsedBeforeMaximize);
             }
         }
         UpdateMaximizeGlyph();
@@ -2128,7 +2171,26 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         var online = Entries.Count(IsVerifiedClientWindow);
         var attached = Entries.Count(entry => entry.IsAttached
             && entry.Status != "接入异常" && IsVerifiedClientWindow(entry));
-        WindowCountText.Text = $"发现 {online} 个窗口，已接入 {attached} 个";
+        WindowCountText.Text = $"发现 {online} 个窗口 • 已接入 {attached} 个";
+        UpdateSidebarWeChatVersion();
+    }
+
+    private void UpdateSidebarWeChatVersion()
+    {
+        var version = Entries
+            .Where(entry => entry.Kind == ClientKind.WeChat
+                && !string.IsNullOrWhiteSpace(entry.ClientVersion))
+            .OrderByDescending(entry => IsVerifiedClientWindow(entry))
+            .Select(entry => entry.ClientVersion)
+            .FirstOrDefault();
+        if (string.IsNullOrWhiteSpace(version))
+        {
+            SidebarWeChatVersionText.Text = "本机微信版本：未检测到";
+            return;
+        }
+
+        var normalizedVersion = version.Trim().TrimStart('v', 'V');
+        SidebarWeChatVersionText.Text = $"本机微信版本：v{normalizedVersion}";
     }
 
     private void LoadPreviewEntries()
@@ -2140,6 +2202,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         Entries.Add(CreatePreviewEntry(ClientKind.WeChat, "示例账号 B", "4.1.13.12"));
         Entries.Add(CreatePreviewEntry(ClientKind.WhatsApp, "WhatsApp"));
         WindowCountText.Text = "已接入 3 个窗口";
+        UpdateSidebarWeChatVersion();
         AccountsList.SelectedIndex = 1;
     }
 
