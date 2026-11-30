@@ -541,7 +541,7 @@
                         </ListBox>
                         <Border x:Name="SidebarWeChatVersionFooter" Grid.Row="2" BorderThickness="0"
                                 Padding="20,10,12,11">
-                            <TextBlock x:Name="SidebarWeChatVersionText" Text="本机微信 · 未检测"
+                            <TextBlock x:Name="SidebarWeChatVersionText" Text="本机微信版本：未检测到"
                                        FontSize="13" Foreground="{StaticResource SecondaryTextBrush}"
                                        TextTrimming="CharacterEllipsis" />
                         </Border>
