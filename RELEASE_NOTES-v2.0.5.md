@@ -31,6 +31,6 @@
 - Windows WPF Release 编译。
 - ArchitectureProbe、BadgeProbe、RegressionProbe。
 - 设置字体检查。
-- About 文案布局回归：固定 540 × 392 DIP，检查正文、Windows 版本信息和确定按钮完整显示。
+- About 文案布局回归：固定 540 × 424 DIP，检查正文、Windows 版本信息和确定按钮完整显示。
 - 主窗口微信版本格式、未检测回退、版本行分隔线移除回归。
 - 100% 与 200% DPI 冷启动实机复核，以及微信/WhatsApp 原生窗口交互实机验收。
