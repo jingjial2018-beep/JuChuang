@@ -556,7 +556,7 @@ internal static class Program
             var platformTop = platform.TranslatePoint(new Point(0, 0), dialog).Y;
             var buttonBottom = confirm.TranslatePoint(new Point(0, confirm.ActualHeight), dialog).Y;
             Assert(privacyBottom <= platformTop,
-                "About privacy copy overlaps the Windows platform footer");
+                $"About privacy copy overlaps the Windows platform footer (privacyBottom={privacyBottom:F1}, platformTop={platformTop:F1}, privacyHeight={privacy.ActualHeight:F1}, descriptionHeight={description.ActualHeight:F1}, dialog={dialog.ActualWidth:F1}x{dialog.ActualHeight:F1})");
             Assert(platformTop >= 0 && buttonBottom <= dialog.ActualHeight,
                 "About platform text or confirm button is outside the fixed dialog bounds");
         }
