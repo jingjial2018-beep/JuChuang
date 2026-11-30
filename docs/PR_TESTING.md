@@ -1,8 +1,8 @@
 # JNest Pull Request 测试包说明
 
-## 当前测试包：PR #84 / v2.0.4-preview-pr84
+## 当前测试包：PR #84 / v2.0.5-preview-pr84
 
-本包来自 PR #84 分支 `fix/sidebar-frame-statusbar-date`，基线为正式版 `stable` v2.0.4（`c373e76`）。这是 **Windows x64 实机验收包**，不是正式版。
+本包来自 PR #84 分支 `fix/sidebar-frame-statusbar-date`，基线为正式版 `stable` v2.0.5（`c373e76`）。这是 **Windows x64 实机验收包**，不是正式版。
 
 ### 本次改动
 
@@ -22,7 +22,7 @@
 5. **状态栏**：确认右侧只显示完整星期格式「M月d日 星期X」，无年份、无时间；字号、颜色与左下信息一致。
 6. **分隔符**：确认窗口计数与隐私声明使用粗圆点；侧栏标题「账号与窗口 · N」及账号卡状态文案不被改动。
 7. **窗口托管回归**：使用两个微信和一个 WhatsApp，检查发现、接入、切换、弹出、重新嵌入、输入焦点、未读角标、通知、锁定/解锁及退出流程。
-8. **最小化与前台焦点**：分别在 JNest 最小化时切换微信/WhatsApp 前台窗口，再从任务栏或 Toast 恢复 JNest。记录焦点是否落在预期窗口、有无不必要的前台抢占。若复现“最小化时前台窗口焦点”异常，请在同一设备的 stable v2.0.4 上对照；若基线同样出现，记录为既有问题，不归因于 PR #84。
+8. **最小化与前台焦点**：分别在 JNest 最小化时切换微信/WhatsApp 前台窗口，再从任务栏或 Toast 恢复 JNest。记录焦点是否落在预期窗口、有无不必要的前台抢占。若复现“最小化时前台窗口焦点”异常，请在同一设备的 stable v2.0.5 上对照；若基线同样出现，记录为既有问题，不归因于 PR #84。
 9. **DPI**：100% 与 200% 均完成基础验收；重点留意侧栏底部文字裁切、头像区域挤压、微信窗口边界及输入焦点。
 
 ### 自动检查结果
@@ -38,7 +38,7 @@
 
 1. 打开 [PR #84](https://github.com/jingjial2018-beep/JuChuang/pull/84) 的 Checks。
 2. 进入 **JNest PR test package (no release)** 对应运行记录。
-3. 在 Artifacts 下载 `JNest-v2.0.4-preview-pr84`。
+3. 在 Artifacts 下载 `JNest-v2.0.5-preview-pr84`。
 4. 压缩包内含 FrameworkDependent 与 SelfContained 两种 Windows x64 ZIP、此测试说明及 SHA-256 校验文件。
 5. FrameworkDependent 版需要 .NET 10 Desktop Runtime x64；SelfContained 版无需单独安装 .NET Runtime。
 
@@ -50,7 +50,7 @@
 
 ---
 
-> 以下为历史候选版本的测试记录，仅供追溯；与当前 PR #84 的验收口径不一致时，以本文件顶部「当前测试包：PR #84 / v2.0.4-preview-pr84」为准。
+> 以下为历史候选版本的测试记录，仅供追溯；与当前 PR #84 的验收口径不一致时，以本文件顶部「当前测试包：PR #84 / v2.0.5-preview-pr84」为准。
 
 ## v2.0.3-beta.1 — 开机自启后第二个微信启动验收
 
