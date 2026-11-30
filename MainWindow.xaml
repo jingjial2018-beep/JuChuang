@@ -539,7 +539,7 @@
                                 </DataTemplate>
                             </ListBox.ItemTemplate>
                         </ListBox>
-                        <Border Grid.Row="2" BorderBrush="#DFE3E9" BorderThickness="0,1,0,0"
+                        <Border x:Name="SidebarWeChatVersionFooter" Grid.Row="2" BorderBrush="#DFE3E9" BorderThickness="0,1,0,0"
                                 Padding="20,10,12,11">
                             <Border.Style>
                                 <Style TargetType="Border">
