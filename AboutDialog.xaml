@@ -27,12 +27,12 @@
         </StackPanel>
         <Border Grid.Row="1" Background="#E4E7EC" Height="1" Margin="0,20,0,18"/>
         <StackPanel Grid.Row="2">
-            <TextBlock TextWrapping="Wrap" LineHeight="22" FontSize="13" Foreground="#344054"
-                       Text="JNest 为本地运行的微信与 WhatsApp 桌面客户端提供统一的窗口管理环境，支持多账号切换、窗口接入与恢复，以及未读状态和系统通知提醒。"/>
-            <TextBlock Text="本地运行与隐私" FontSize="13" FontWeight="SemiBold" Foreground="#344054"
+            <TextBlock x:Name="AboutDescriptionText" TextWrapping="Wrap" LineHeight="22" FontSize="13" Foreground="#344054"
+                       Text="JNest 是 Windows 本地多账号窗口管理工具，统一管理微信与 WhatsApp 桌面客户端，支持账号切换、窗口恢复和未读提醒，简化多账号管理。"/>
+            <TextBlock x:Name="AboutPrivacyHeadingText" Text="本地运行与隐私" FontSize="13" FontWeight="SemiBold" Foreground="#344054"
                        Margin="0,19,0,7"/>
-            <TextBlock TextWrapping="Wrap" LineHeight="21" FontSize="12.5" Foreground="#667085"
-                       Text="JNest 保留原生客户端界面，不读取聊天消息正文，也不提供聊天内容的云端同步服务。"/>
+            <TextBlock x:Name="AboutPrivacyText" TextWrapping="Wrap" LineHeight="21" FontSize="12.5" Foreground="#667085"
+                       Text="JNest 基于 Windows 系统窗口能力运行，仅临时处理窗口识别、接入管理和状态提醒所需的信息。本工具不修改微信 / WhatsApp 原生客户端，不读取聊天正文，也不上传或云端同步聊天记录与联系人信息。所有消息交互都在原生客户端内完成，JNest 只负责窗口调度。"/>
         </StackPanel>
         <Grid Grid.Row="3">
             <Grid.Resources>
