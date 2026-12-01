@@ -27,6 +27,14 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v5
 
+      - name: Use Node.js 24 for beta packaging
+        uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+
+      - name: Verify Node.js 24
+        run: node -e "if (process.versions.node.split('.')[0] !== '24') process.exit(1)"
+
       - name: Setup .NET 10
         uses: actions/setup-dotnet@v5
         with:

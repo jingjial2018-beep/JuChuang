@@ -554,11 +554,15 @@ internal static class Program
                 "About description or privacy copy did not render");
             var privacyBottom = privacy.TranslatePoint(new Point(0, privacy.ActualHeight), dialog).Y;
             var platformTop = platform.TranslatePoint(new Point(0, 0), dialog).Y;
+            var platformRight = platform.TranslatePoint(new Point(platform.ActualWidth, 0), dialog).X;
+            var buttonLeft = confirm.TranslatePoint(new Point(0, 0), dialog).X;
             var buttonBottom = confirm.TranslatePoint(new Point(0, confirm.ActualHeight), dialog).Y;
             Assert(privacyBottom <= platformTop,
                 $"About privacy copy overlaps the Windows platform footer (privacyBottom={privacyBottom:F1}, platformTop={platformTop:F1}, privacyHeight={privacy.ActualHeight:F1}, descriptionHeight={description.ActualHeight:F1}, dialog={dialog.ActualWidth:F1}x{dialog.ActualHeight:F1})");
             Assert(platformTop >= 0 && buttonBottom <= dialog.ActualHeight,
                 "About platform text or confirm button is outside the fixed dialog bounds");
+            Assert(platformRight + 8 <= buttonLeft,
+                "About platform text overlaps the confirm button");
         }
         finally { dialog.Close(); }
         return Task.CompletedTask;
