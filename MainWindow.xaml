@@ -428,12 +428,12 @@
                                         <Grid x:Name="AccountAvatarGrid" Width="52" Height="52" VerticalAlignment="Center" HorizontalAlignment="Center" ClipToBounds="False">
                                             <Ellipse x:Name="WeChatFallbackIcon" Width="48" Height="48" Visibility="Collapsed">
                                                 <Ellipse.Fill>
-                                                    <ImageBrush ImageSource="pack://application:,,,/Assets/wechat-icon.jpg" Stretch="UniformToFill" />
+                                                    <ImageBrush ImageSource="/JNest;component/Assets/wechat-icon.jpg" Stretch="UniformToFill" />
                                                 </Ellipse.Fill>
                                             </Ellipse>
                                             <Ellipse x:Name="WhatsAppFallbackIcon" Width="48" Height="48" Visibility="Collapsed">
                                                 <Ellipse.Fill>
-                                                    <ImageBrush ImageSource="pack://application:,,,/Assets/whatsapp-icon.png" Stretch="UniformToFill" />
+                                                    <ImageBrush ImageSource="/JNest;component/Assets/whatsapp-icon.png" Stretch="UniformToFill" />
                                                 </Ellipse.Fill>
                                             </Ellipse>
                                             <Ellipse x:Name="AvatarImage" Width="48" Height="48" Visibility="Collapsed">
