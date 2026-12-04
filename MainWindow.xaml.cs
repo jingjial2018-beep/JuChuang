@@ -107,10 +107,11 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         StateChanged += MainWindow_StateChanged;
         Activated += (_, _) =>
         {
+            RefreshViewedBadgeEntry();
             TriggerForegroundBadgeCalibration();
-            if (SelectedEntry is { } entry && WindowState != WindowState.Minimized)
-                DismissAccountToast(entry);
         };
+        Deactivated += (_, _) => RefreshViewedBadgeEntry();
+        IsVisibleChanged += (_, _) => RefreshViewedBadgeEntry();
         LocationChanged += (_, _) => QueueOverlayBoundsUpdate();
         SizeChanged += (_, _) => QueueOverlayBoundsUpdate();
     }
@@ -190,14 +191,12 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             }
             OnPropertyChanged();
             ShowSelectedEntry();
-            if (value is not null && value.PendingClearAfterDetection)
+            RefreshViewedBadgeEntry();
+            if (value is not null && value.PendingClearAfterDetection && !ReferenceEquals(value, _viewedBadgeEntry))
                 RequestSelectedBadgeCalibration(value);
             if (value is not null && _pendingMessageEntry is not null
                 && ReferenceEquals(value, _pendingMessageEntry))
                 ClearTemporaryStatus(value);
-            if (value is not null && WindowState != WindowState.Minimized
-                && (IsActive || WindowHost.IsManagerContextForeground))
-                DismissAccountToast(value);
         }
     }
 
@@ -328,6 +327,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         }
 
         WindowHost.HandleOwnerWindowStateChanged(isMinimized);
+        RefreshViewedBadgeEntry();
         EnsureMainWindowTaskbarButton();
 
         // 最小化时保持JNest主窗口可见状态，让 Windows 继续在任务栏显示应用图标。
@@ -799,6 +799,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         var processId = entry.ProcessId;
         DiagnosticLogService.WriteAccountEvent(entry, "account-generation-reset");
         entry.AccountGeneration++;
+        DismissAccountToast(entry);
         _resolvedWeChatAccounts.Remove(processId);
         _resolvedAccountProcessStarts.Remove(processId);
         // Invalidate in-flight resolution before the next account is allowed to start.
@@ -2236,6 +2237,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         // 身份已经变化就先清掉旧头像，避免新资料尚未解析完成时显示上一个账号。
         if (identityChanged)
         {
+            DismissAccountToast(entry);
             entry.AvatarPath = null;
             entry.MessageAlertCount = 0;
             entry.AlertDisplayMode = AlertDisplayMode.None;

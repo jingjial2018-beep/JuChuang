@@ -160,6 +160,11 @@ public partial class MainWindow
                     && recent.Generation == entry.AccountGeneration
                     && DateTime.UtcNow - recent.Utc < TimeSpan.FromSeconds(2)) continue;
                 await ScanSingleAsync(entry);
+                if (_queuedImmediateBadgeScans.Count > 0)
+                {
+                    _foregroundCalibrationPending |= managerForeground;
+                    break;
+                }
             }
         }
         catch (Exception exception)
@@ -190,24 +195,32 @@ public partial class MainWindow
 
     private void DrainQueuedImmediateBadgeScan()
     {
-        if (_isClosing || _queuedImmediateBadgeScans.Count == 0)
+        while (!_isClosing && _queuedImmediateBadgeScans.Count > 0)
         {
-            return;
-        }
-
-        var entry = _queuedImmediateBadgeScans.First();
-        _queuedImmediateBadgeScans.Remove(entry);
-        if (Entries.Contains(entry) && NativeMethods.IsWindow(entry.Handle))
-        {
+            var entry = _queuedImmediateBadgeScans.First();
+            _queuedImmediateBadgeScans.Remove(entry);
+            if (!Entries.Contains(entry) || !NativeMethods.IsWindow(entry.Handle)) continue;
             TriggerImmediateBadgeScan(entry);
+            return;
         }
     }
 
     private void RequestSelectedBadgeCalibration(ClientWindowEntry entry)
     {
-        if (_isClosing || _isPreviewMode || !Entries.Contains(entry)
+        if (_isClosing || _isPreviewMode || _badgePollTimer is null || !Entries.Contains(entry)
             || !entry.IsAttached || !NativeMethods.IsWindow(entry.Handle)) return;
         TriggerImmediateBadgeScan(entry);
+    }
+
+    private void InvalidateBadgeObservation(ClientWindowEntry entry)
+    {
+        entry.BadgeObservationVersion++;
+        _recentBadgeScans.Remove(entry);
+        if (_badgeStableState.TryGetValue(entry, out var stable))
+        {
+            stable.Pending = null;
+            stable.PendingSince = null;
+        }
     }
 
     private void SchedulePendingClearConfirmation(ClientWindowEntry entry)
@@ -245,10 +258,12 @@ public partial class MainWindow
     {
         if (!NativeMethods.IsWindow(entry.Handle) || IsProcessExiting(entry.ProcessId)) return;
 
+        RefreshViewedBadgeEntry();
         var scannedHandle = entry.Handle;
         var scannedProcessId = entry.ProcessId;
         var scannedGeneration = entry.AccountGeneration;
         var scannedExitVersion = GetProcessExitVersion(scannedProcessId);
+        var observationVersion = entry.BadgeObservationVersion;
 
         var capture = await _badgeDetector.DetectAsync(scannedHandle, entry.Kind, scannedProcessId);
 
@@ -276,10 +291,24 @@ public partial class MainWindow
             return;
         }
 
-        _recentBadgeScans[entry] = (scannedHandle, scannedProcessId,
-            scannedGeneration, DateTime.UtcNow);
+        RefreshViewedBadgeEntry();
+        if (TryApplyBadgeObservation(entry, result.Value, observationVersion, capture.Diagnostic))
+        {
+            _recentBadgeScans[entry] = (scannedHandle, scannedProcessId,
+                scannedGeneration, DateTime.UtcNow);
+        }
+        else
+        {
+            TriggerImmediateBadgeScan(entry);
+        }
+    }
 
-        var detection = result.Value;
+    private bool TryApplyBadgeObservation(
+        ClientWindowEntry entry, BadgeResult detection, long observationVersion, string? diagnostic)
+    {
+        // A capture that spans a viewing or account transition must not consume
+        // the unread edge. A new capture can still recognize a subsequent message.
+        if (entry.BadgeObservationVersion != observationVersion) return false;
         if (!_badgeStableState.TryGetValue(entry, out var stable))
         {
             stable = new BadgeStableState();
@@ -288,7 +317,7 @@ public partial class MainWindow
 
         // Diagnostic opt-in: report only count transitions and badge coordinates,
         // never full window pixels, account identifiers or chat content.
-        if (capture.Diagnostic is { Length: > 0 } diagnostic
+        if (diagnostic is { Length: > 0 }
             && (!stable.Stable.HasValue || !IsResultEqual(stable.Stable.Value, detection)))
         {
             var previous = stable.Stable.HasValue
@@ -296,7 +325,7 @@ public partial class MainWindow
                 : "unknown";
             DiagnosticLogService.WriteActivityEvent(
                 $"badge-ocr-change before={previous} after={detection.Number}/{detection.Confidence};{diagnostic}",
-                scannedProcessId);
+                entry.ProcessId);
         }
 
         if (detection.Confidence != BadgeConfidenceLevel.NoBadge)
@@ -309,7 +338,7 @@ public partial class MainWindow
             stable.PendingSince = null;
             if (shouldNotify)
             {
-                DiagnosticLogService.WriteActivityEvent("badge-new-unread-confirmed", scannedProcessId);
+                DiagnosticLogService.WriteActivityEvent("badge-new-unread-confirmed", entry.ProcessId);
                 NotifyAccountAttention(entry);
             }
         }
@@ -334,6 +363,7 @@ public partial class MainWindow
                 ApplyDetection(entry, detection);
             }
         }
+        return true;
     }
 
     /// <summary>
@@ -344,6 +374,9 @@ public partial class MainWindow
     /// </summary>
     private void ApplyDetection(ClientWindowEntry entry, BadgeResult detection)
     {
+        if (detection.Confidence == BadgeConfidenceLevel.NoBadge && _lastAccountToast.ContainsKey(entry))
+            DismissAccountToast(entry);
+
         if (entry.PendingClearAfterDetection)
         {
             // 用户刚刚点击了账号：角标已经消失则清零；如果客户端仍显示未读，

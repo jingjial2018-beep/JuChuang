@@ -19,10 +19,12 @@ public partial class MainWindow
     private int _shellWindowReconcilePending;
     private NativeMethods.WinEventDelegate? _clientActivityCallback;
     private readonly List<IntPtr> _clientActivityHooks = [];
+    private ClientWindowEntry? _viewedBadgeEntry;
     private readonly Dictionary<ClientWindowEntry, DateTime> _lastClientActivityScan = [];
     private readonly Dictionary<ClientWindowEntry, int> _activityRetryGeneration = [];
     private static readonly TimeSpan ClientActivityDebounce = TimeSpan.FromMilliseconds(750);
     private static readonly TimeSpan AccountToastCooldown = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan AccountToastLifetime = TimeSpan.FromSeconds(30);
     private const string AccountToastGroup = "jnest-account-messages";
     private readonly Dictionary<ClientWindowEntry, DateTime> _lastAccountToast = [];
 
@@ -190,11 +192,29 @@ public partial class MainWindow
             }));
     }
 
-    private bool IsEntryActivelyViewed(ClientWindowEntry entry)
-        => ReferenceEquals(entry, SelectedEntry)
-           && WindowState != WindowState.Minimized
-           && IsActive
-           && WindowHost.IsManagerContextForeground;
+    private bool IsManagerInForeground()
+        => IsVisible && WindowState != WindowState.Minimized
+           && (IsActive || WindowHost.IsManagerContextForeground);
+
+    private void RefreshViewedBadgeEntry()
+        => SetViewedBadgeEntry(!_isClosing && !IsJNestProtected && IsManagerInForeground()
+            ? SelectedEntry : null);
+
+    private void SetViewedBadgeEntry(ClientWindowEntry? entry)
+    {
+        if (ReferenceEquals(entry, _viewedBadgeEntry)) return;
+
+        var previous = _viewedBadgeEntry;
+        _viewedBadgeEntry = entry;
+        if (previous is not null)
+        {
+            InvalidateBadgeObservation(previous);
+        }
+
+        if (entry is null) return;
+        DismissAccountToast(entry);
+        RequestSelectedBadgeCalibration(entry);
+    }
 
     private void HandleClientAttentionRequest(IntPtr flashingHandle)
     {
@@ -243,10 +263,17 @@ public partial class MainWindow
             }
         }
 
+        var foregroundHook = NativeMethods.SetWinEventHook(
+            NativeMethods.EVENT_SYSTEM_FOREGROUND, NativeMethods.EVENT_SYSTEM_FOREGROUND,
+            IntPtr.Zero, _clientActivityCallback, 0, 0, NativeMethods.WINEVENT_OUTOFCONTEXT);
+        if (foregroundHook == IntPtr.Zero)
+            DiagnosticLogService.WriteActivityEvent("badge-foreground-hook-unavailable");
+
         DiagnosticLogService.WriteActivityEvent(
             _clientActivityHooks.Count == 2
                 ? "external-window-events-enabled;tray-modify-unavailable"
                 : "external-window-events-degraded;tray-modify-unavailable");
+        if (foregroundHook != IntPtr.Zero) _clientActivityHooks.Add(foregroundHook);
     }
 
     private void StopClientActivityMonitoring()
@@ -257,6 +284,7 @@ public partial class MainWindow
         }
         _clientActivityHooks.Clear();
         _clientActivityCallback = null;
+        _viewedBadgeEntry = null;
         _lastClientActivityScan.Clear();
         _activityRetryGeneration.Clear();
         _lastAccountToast.Clear();
@@ -266,8 +294,14 @@ public partial class MainWindow
         IntPtr hook, uint eventType, IntPtr window, int objectId, int childId,
         uint eventThread, uint eventTime)
     {
-        if (_isClosing || window == IntPtr.Zero
-            || objectId != NativeMethods.OBJID_WINDOW
+        if (_isClosing || window == IntPtr.Zero) return;
+        if (eventType == NativeMethods.EVENT_SYSTEM_FOREGROUND)
+        {
+            Dispatcher.BeginInvoke(DispatcherPriority.Input, new Action(RefreshViewedBadgeEntry));
+            return;
+        }
+
+        if (objectId != NativeMethods.OBJID_WINDOW
             || childId != NativeMethods.CHILDID_SELF)
         {
             return;
@@ -345,7 +379,7 @@ public partial class MainWindow
     /// </summary>
     private void NotifyAccountAttention(ClientWindowEntry entry)
     {
-        if (_isClosing || (!IsJNestProtected && IsEntryActivelyViewed(entry)))
+        if (_isClosing || ReferenceEquals(entry, _viewedBadgeEntry))
         {
             return;
         }
@@ -364,9 +398,8 @@ public partial class MainWindow
         // Windows toast is shown only when the manager is truly in the
         // background (or minimized). A different selected account in an
         // otherwise foreground JNest should not produce a popup.
-        var isManagerInForeground = WindowState != WindowState.Minimized
-            && (IsActive || WindowHost.IsManagerContextForeground);
-        if (!doNotDisturb && (IsJNestProtected || !isManagerInForeground) && _settings.EnableToastNotifications)
+        if (!doNotDisturb && (IsJNestProtected || !IsManagerInForeground())
+            && _settings.EnableToastNotifications)
         {
             ShowAccountNotification(entry);
         }
@@ -421,6 +454,7 @@ public partial class MainWindow
 
     private void DismissAccountToast(ClientWindowEntry entry)
     {
+        InvalidateBadgeObservation(entry);
         _lastAccountToast.Remove(entry);
         try
         {
@@ -481,18 +515,21 @@ public partial class MainWindow
         if (_lastAccountToast.TryGetValue(entry, out var previous)
             && now - previous < AccountToastCooldown) return;
         _lastAccountToast[entry] = now;
+        var isProtected = IsJNestProtected;
+        var title = isProtected ? "JNest · 新消息" : entry.DisplayName;
+        var body = isProtected ? "解锁 JNest 后查看" : "收到新消息";
         try
         {
             var toast = new ToastContentBuilder()
-                .AddText(IsJNestProtected ? "JNest · 新消息" : entry.DisplayName)
-                .AddText(IsJNestProtected ? "解锁 JNest 后查看" : "收到新消息")
+                .AddText(title)
+                .AddText(body)
                 .AddArgument("account", entry.IdentityKey ?? "")
                 .AddArgument("pid", entry.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture));
             if (TryGetProcessStartUtcTicks(entry.ProcessId) is { } processStart)
                 toast.AddArgument("start", processStart.ToString(System.Globalization.CultureInfo.InvariantCulture));
 
             var avatar = entry.AvatarPath;
-            if (!IsJNestProtected && !string.IsNullOrWhiteSpace(avatar) && File.Exists(avatar))
+            if (!isProtected && !string.IsNullOrWhiteSpace(avatar) && File.Exists(avatar))
             {
                 toast.AddAppLogoOverride(new Uri(Path.GetFullPath(avatar)),
                     ToastGenericAppLogoCrop.Circle);
@@ -522,14 +559,15 @@ public partial class MainWindow
             {
                 notification.Tag = GetAccountToastTag(entry);
                 notification.Group = AccountToastGroup;
+                notification.ExpirationTime = DateTimeOffset.UtcNow + AccountToastLifetime;
             });
+            DiagnosticLogService.WriteActivityEvent("toast-submitted", entry.ProcessId);
         }
         catch (Exception exception)
         {
             DiagnosticLogService.WriteActivityEvent(
                 "toast-fallback-" + exception.GetType().Name, entry.ProcessId);
-            _notifyIcon?.ShowBalloonTip(3000, entry.DisplayName,
-                "收到新消息", WinForms.ToolTipIcon.None);
+            _notifyIcon?.ShowBalloonTip(3000, title, body, WinForms.ToolTipIcon.None);
         }
     }
 

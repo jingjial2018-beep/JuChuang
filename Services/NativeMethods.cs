@@ -89,6 +89,7 @@ internal static class NativeMethods
     internal const uint EVENT_SYSTEM_MOVESIZEEND = 0x000B;
     internal const uint EVENT_OBJECT_LOCATIONCHANGE = 0x800B;
     internal const uint EVENT_OBJECT_STATECHANGE = 0x800A;
+    internal const uint EVENT_SYSTEM_FOREGROUND = 0x0003;
     internal const uint EVENT_OBJECT_NAMECHANGE = 0x800C;
     internal const int OBJID_WINDOW = 0;
     internal const int CHILDID_SELF = 0;

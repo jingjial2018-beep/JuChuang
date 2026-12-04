@@ -15,9 +15,9 @@ $fontSizes = @{
     '新消息提示音' = '14'
     '免打扰时段' = '14'
     '登录 Windows 后启动 JNest' = '13'
-    '有新消息时提示任务栏注意' = '13'
+    '有新消息时，JNest 的任务栏图标会闪烁' = '13'
     'JNest 在后台或最小化时弹出系统通知' = '13'
-    '新消息到达时播放系统提示音' = '13'
+    '收到新消息时，播放 Windows 提示音' = '13'
     '在设定时段内不弹出 Toast 通知和提示音' = '13'
     '开始' = '13'
     '结束' = '13'
@@ -25,9 +25,9 @@ $fontSizes = @{
 }
 $descriptionNames = @(
     '登录 Windows 后启动 JNest'
-    '有新消息时提示任务栏注意'
+    '有新消息时，JNest 的任务栏图标会闪烁'
     'JNest 在后台或最小化时弹出系统通知'
-    '新消息到达时播放系统提示音'
+    '收到新消息时，播放 Windows 提示音'
     '在设定时段内不弹出 Toast 通知和提示音'
 )
 $textBlocks = @($settings.SelectNodes("//*[local-name()='TextBlock']"))
@@ -143,7 +143,7 @@ $gridRows = @($settings.SelectNodes("//*[local-name()='Grid.RowDefinitions']/*[l
 if ($gridRows.Count -lt 2 -or $gridRows[0].GetAttribute('Height') -ne 'Auto') {
     throw 'Settings content must use natural height'
 }
-if ($project.Project.PropertyGroup.Version -notin @('2.0.0', '2.0.1-beta.1', '2.0.1-beta.2', '2.0.1-beta.3', '2.0.2-beta.1', '2.0.2-beta.2', '2.0.2-beta.3', '2.0.2-beta.4', '2.0.2', '2.0.3-beta.1', '2.0.3-beta.2', '2.0.3-beta.3', '2.0.3-beta.4', '2.0.3', '2.0.4', '2.0.5')) {
+if ($project.Project.PropertyGroup.Version -notin @('2.0.0', '2.0.1-beta.1', '2.0.1-beta.2', '2.0.1-beta.3', '2.0.2-beta.1', '2.0.2-beta.2', '2.0.2-beta.3', '2.0.2-beta.4', '2.0.2', '2.0.3-beta.1', '2.0.3-beta.2', '2.0.3-beta.3', '2.0.3-beta.4', '2.0.3', '2.0.4', '2.0.5', '2.0.6')) {
     throw 'Project must identify an approved stable or maintenance version'
 }
 if ($settings.OuterXml -match 'ChangeLockPasswordButton|ChangeLockPassword_Click|隐私与安全') { throw 'Obsolete password settings UI remains' }

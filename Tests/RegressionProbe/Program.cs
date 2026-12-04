@@ -42,11 +42,13 @@ internal static class Program
                 await Run("Parked window detaches and reattaches without losing its desktop state", ParkedDetachAndReattach);
                 await Run("Owned primary discovery validates owner, HWND, PID and start", DiscoveryAndAttach);
                 await Run("Toast and second launch use complete tray restore", TrayRestore);
+                await Run("Viewed accounts discard stale captures and retain fresh unread alerts", StaleToastObservation);
                 await Run("Settings dialog shows save failure and retry result", SettingsDialogFailure);
                 await Run("DND equal endpoints show all-day warning without changing policy", DndAllDayHint);
                 await Run("Main window frame and workspace ratios", MainWindowAspectRatio);
                 await Run("Sidebar collapse sizes the frame to a 1.50 client ratio", SidebarCollapseFrame);
                 await Run("Sidebar footer shows the detected local WeChat version only while expanded", SidebarWeChatVersionFooter);
+                await Run("Sidebar unread badges require a count for WeChat", SidebarUnreadBadgeVisibility);
                 await Run("About dialog copy fits without changing its fixed dimensions", AboutDialogContentAndLayout);
                 await Run("Status bar shows date and weekday only", StatusClock);
                 await Run("Exit dialog buttons share the About dialog interaction style", ExitDialogButtonStyle);
@@ -385,6 +387,52 @@ internal static class Program
         return Task.CompletedTask;
     }
 
+    private static Task StaleToastObservation()
+    {
+        EnsureResources();
+        var type = typeof(App).Assembly.GetType("JuChuang.MainWindow")!;
+        var window = (Window)Activator.CreateInstance(type)!;
+        var entry = new ClientWindowEntry(IntPtr.Zero, 42, "Weixin", "Weixin",
+            ClientKind.WeChat, "Fixture", null, ClientSessionState.Main);
+        var empty = new BadgeResult(false, 0, BadgeConfidenceLevel.NoBadge);
+        var one = new BadgeResult(true, 1, BadgeConfidenceLevel.High);
+        var two = new BadgeResult(true, 2, BadgeConfidenceLevel.High);
+        var submitted = (Dictionary<ClientWindowEntry, DateTime>)Field(window, "_lastAccountToast")!;
+
+        try
+        {
+            ((AppSettings)Field(window, "_settings")!).EnableNotificationSound = false;
+            Assert(Apply(empty, entry.BadgeObservationVersion), "could not establish an empty baseline");
+            var beforeView = entry.BadgeObservationVersion;
+            submitted[entry] = DateTime.UtcNow;
+            Call(window, "SetViewedBadgeEntry", entry);
+            Assert(!submitted.ContainsKey(entry), "view did not retire the old toast");
+            Assert(!Apply(one, beforeView) && !entry.HasMessageAlert, "stale capture changed unread state");
+
+            var whileViewing = entry.BadgeObservationVersion;
+            Assert(Apply(one, whileViewing) && entry.MessageAlertCount == 1, "viewed badge did not synchronize");
+            Assert(Field(window, "_pendingMessageEntry") is null, "viewed account raised an alert");
+            Call(window, "SetViewedBadgeEntry", new object[] { null! });
+            Assert(!Apply(two, whileViewing) && entry.MessageAlertCount == 1, "late capture consumed the next unread edge");
+            Assert(Apply(two, entry.BadgeObservationVersion), "fresh event was discarded");
+            Assert(ReferenceEquals(Field(window, "_pendingMessageEntry"), entry), "fresh event did not reach notification path");
+
+            submitted[entry] = DateTime.UtcNow;
+            var beforeClear = entry.BadgeObservationVersion;
+            Assert(Apply(empty, beforeClear) && submitted.ContainsKey(entry), "single blank frame retired the toast");
+            Assert(Apply(empty, beforeClear) && !submitted.ContainsKey(entry) && !entry.HasMessageAlert,
+                "confirmed clear did not retire the toast");
+        }
+        finally
+        {
+            CloseWithoutPrompt(window);
+        }
+        return Task.CompletedTask;
+
+        bool Apply(BadgeResult result, long version)
+            => (bool)Call(window, "TryApplyBadgeObservation", entry, result, version, null!)!;
+    }
+
     private static Task SettingsDialogFailure()
     {
         EnsureResources();
@@ -479,6 +527,46 @@ internal static class Program
         return Task.CompletedTask;
     }
 
+    private static Task SidebarUnreadBadgeVisibility()
+    {
+        EnsureResources();
+        var type = typeof(App).Assembly.GetType("JuChuang.MainWindow")!;
+        var window = (Window)Activator.CreateInstance(type)!;
+        try
+        {
+            var template = ((ListBox)Field(window, "AccountsList")!).ItemTemplate;
+            foreach (var kind in new[] { ClientKind.WeChat, ClientKind.WhatsApp })
+            {
+                var entry = new ClientWindowEntry(IntPtr.Zero, 42, "Fixture", "Fixture",
+                    kind, "Fixture", null, ClientSessionState.Main);
+                var presenter = new ContentPresenter { Content = entry, ContentTemplate = template };
+                presenter.ApplyTemplate();
+                var dot = (FrameworkElement)template.FindName("UnreadDot", presenter);
+                var badge = (FrameworkElement)template.FindName("UnreadBadge", presenter);
+
+                entry.MessageAlertCount = 3;
+                entry.AlertDisplayMode = AlertDisplayMode.Count;
+                Assert(badge.Visibility == Visibility.Visible && dot.Visibility == Visibility.Collapsed,
+                    $"{kind} should display a recognized unread count");
+
+                entry.MessageAlertCount = 0;
+                entry.AlertDisplayMode = AlertDisplayMode.Dot;
+                var expectedDot = kind == ClientKind.WhatsApp ? Visibility.Visible : Visibility.Collapsed;
+                Assert(badge.Visibility == Visibility.Collapsed && dot.Visibility == expectedDot,
+                    $"{kind} should use its own rule for an unnumbered badge");
+
+                entry.AlertDisplayMode = AlertDisplayMode.None;
+                Assert(badge.Visibility == Visibility.Collapsed && dot.Visibility == Visibility.Collapsed,
+                    $"{kind} should hide its badge after clearing unread state");
+            }
+        }
+        finally
+        {
+            CloseWithoutPrompt(window);
+        }
+        return Task.CompletedTask;
+    }
+
     private static Task SidebarWeChatVersionFooter()
     {
         EnsureResources();
@@ -545,6 +633,10 @@ internal static class Program
             Assert(description.Text == expectedDescription, "About product description does not match the approved copy");
             Assert(heading.Text == "本地运行与隐私", "About privacy heading changed");
             Assert(privacy.Text == expectedPrivacy, "About privacy copy does not match the approved copy");
+            Assert(privacy.FontSize == description.FontSize
+                && ((System.Windows.Media.SolidColorBrush)privacy.Foreground).Color
+                    == ((System.Windows.Media.SolidColorBrush)description.Foreground).Color,
+                "About privacy text should match the product description's font size and color");
             Assert(heading.FontWeight == FontWeights.SemiBold,
                 "About privacy heading emphasis changed");
 

@@ -87,7 +87,7 @@
             <ToggleButton x:Name="FlashCheck" Style="{StaticResource SettingsSwitch}"
                           Margin="0,9,0,0" Checked="NotificationChanged" Unchecked="NotificationChanged">
                 <StackPanel><TextBlock Text="任务栏闪烁" FontSize="14" Foreground="#202939"/>
-                    <TextBlock Text="有新消息时提示任务栏注意" FontSize="13" Foreground="#596273" Margin="0,3,0,0"/></StackPanel>
+                    <TextBlock Text="有新消息时，JNest 的任务栏图标会闪烁" FontSize="13" Foreground="#596273" Margin="0,3,0,0"/></StackPanel>
             </ToggleButton>
             <ToggleButton x:Name="ToastCheck" Style="{StaticResource SettingsSwitch}"
                           Margin="0,12,0,0" Checked="NotificationChanged" Unchecked="NotificationChanged">
@@ -97,7 +97,7 @@
             <ToggleButton x:Name="SoundCheck" Style="{StaticResource SettingsSwitch}"
                           Margin="0,12,0,0" Checked="NotificationChanged" Unchecked="NotificationChanged">
                 <StackPanel><TextBlock Text="新消息提示音" FontSize="14" Foreground="#202939"/>
-                    <TextBlock Text="新消息到达时播放系统提示音" FontSize="13" Foreground="#596273" Margin="0,3,0,0"/></StackPanel>
+                    <TextBlock Text="收到新消息时，播放 Windows 提示音" FontSize="13" Foreground="#596273" Margin="0,3,0,0"/></StackPanel>
             </ToggleButton>
             <Border Height="1" Background="#E3E7ED" Margin="0,15,0,13"/>
             <ToggleButton x:Name="DndCheck" Style="{StaticResource SettingsSwitch}"
