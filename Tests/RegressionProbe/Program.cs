@@ -42,6 +42,7 @@ internal static class Program
                 await Run("Parked window detaches and reattaches without losing its desktop state", ParkedDetachAndReattach);
                 await Run("Owned primary discovery validates owner, HWND, PID and start", DiscoveryAndAttach);
                 await Run("Toast and second launch use complete tray restore", TrayRestore);
+                await Run("Viewed accounts discard stale captures and retain fresh unread alerts", StaleToastObservation);
                 await Run("Settings dialog shows save failure and retry result", SettingsDialogFailure);
                 await Run("DND equal endpoints show all-day warning without changing policy", DndAllDayHint);
                 await Run("Main window frame and workspace ratios", MainWindowAspectRatio);
@@ -383,6 +384,52 @@ internal static class Program
             CloseWithoutPrompt(window);
         }
         return Task.CompletedTask;
+    }
+
+    private static Task StaleToastObservation()
+    {
+        EnsureResources();
+        var type = typeof(App).Assembly.GetType("JuChuang.MainWindow")!;
+        var window = (Window)Activator.CreateInstance(type)!;
+        var entry = new ClientWindowEntry(IntPtr.Zero, 42, "Weixin", "Weixin",
+            ClientKind.WeChat, "Fixture", null, ClientSessionState.Main);
+        var empty = new BadgeResult(false, 0, BadgeConfidenceLevel.NoBadge);
+        var one = new BadgeResult(true, 1, BadgeConfidenceLevel.High);
+        var two = new BadgeResult(true, 2, BadgeConfidenceLevel.High);
+        var submitted = (Dictionary<ClientWindowEntry, DateTime>)Field(window, "_lastAccountToast")!;
+
+        try
+        {
+            ((AppSettings)Field(window, "_settings")!).EnableNotificationSound = false;
+            Assert(Apply(empty, entry.BadgeObservationVersion), "could not establish an empty baseline");
+            var beforeView = entry.BadgeObservationVersion;
+            submitted[entry] = DateTime.UtcNow;
+            Call(window, "SetViewedBadgeEntry", entry);
+            Assert(!submitted.ContainsKey(entry), "view did not retire the old toast");
+            Assert(!Apply(one, beforeView) && !entry.HasMessageAlert, "stale capture changed unread state");
+
+            var whileViewing = entry.BadgeObservationVersion;
+            Assert(Apply(one, whileViewing) && entry.MessageAlertCount == 1, "viewed badge did not synchronize");
+            Assert(Field(window, "_pendingMessageEntry") is null, "viewed account raised an alert");
+            Call(window, "SetViewedBadgeEntry", new object[] { null! });
+            Assert(!Apply(two, whileViewing) && entry.MessageAlertCount == 1, "late capture consumed the next unread edge");
+            Assert(Apply(two, entry.BadgeObservationVersion), "fresh event was discarded");
+            Assert(ReferenceEquals(Field(window, "_pendingMessageEntry"), entry), "fresh event did not reach notification path");
+
+            submitted[entry] = DateTime.UtcNow;
+            var beforeClear = entry.BadgeObservationVersion;
+            Assert(Apply(empty, beforeClear) && submitted.ContainsKey(entry), "single blank frame retired the toast");
+            Assert(Apply(empty, beforeClear) && !submitted.ContainsKey(entry) && !entry.HasMessageAlert,
+                "confirmed clear did not retire the toast");
+        }
+        finally
+        {
+            CloseWithoutPrompt(window);
+        }
+        return Task.CompletedTask;
+
+        bool Apply(BadgeResult result, long version)
+            => (bool)Call(window, "TryApplyBadgeObservation", entry, result, version, null!)!;
     }
 
     private static Task SettingsDialogFailure()
