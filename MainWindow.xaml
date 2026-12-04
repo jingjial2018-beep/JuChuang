@@ -442,8 +442,7 @@
                                                                 AlignmentX="Center" AlignmentY="Center" />
                                                 </Ellipse.Fill>
                                             </Ellipse>
-                                            <!-- 未读角标：头像左上角。
-                                                 AlertDisplayMode=Count 显示数字；Dot 显示纯红点；None 整体隐藏。
+                                            <!-- 未读角标：头像左上角。微信只显示数字，WhatsApp 也可显示纯红点。
                                                  数字来自 BadgeDetector 截图识别（高置信度模板匹配结果）。 -->
                                             <Border x:Name="UnreadBadge" MinWidth="20" Height="20" Padding="5,0"
                                                     Background="#F04438" BorderBrush="#FFFFFF" BorderThickness="1.5"
@@ -453,7 +452,7 @@
                                                            FontWeight="SemiBold" Foreground="#FFFFFF"
                                                            HorizontalAlignment="Center" VerticalAlignment="Center" />
                                             </Border>
-                                            <!-- 纯红点（无数字）：AlertDisplayMode=Dot 时叠加覆盖在角标上。 -->
+                                            <!-- WhatsApp 未识别出数字时显示纯红点。 -->
                                             <Ellipse x:Name="UnreadDot" Width="10" Height="10"
                                                      Fill="#F04438" Stroke="#FFFFFF" StrokeThickness="1.5"
                                                      HorizontalAlignment="Left" VerticalAlignment="Top"
@@ -517,20 +516,15 @@
                                         <DataTrigger Binding="{Binding HasAvatar}" Value="True">
                                             <Setter TargetName="AvatarImage" Property="Visibility" Value="Visible" />
                                         </DataTrigger>
-                                        <DataTrigger Binding="{Binding HasMessageAlert}" Value="True">
-                                            <Setter TargetName="UnreadBadge" Property="Visibility" Value="Visible" />
-                                        </DataTrigger>
-                                        <DataTrigger Binding="{Binding AlertDisplayMode}" Value="Dot">
+                                        <MultiDataTrigger>
+                                            <MultiDataTrigger.Conditions>
+                                                <Condition Binding="{Binding Kind}" Value="WhatsApp" />
+                                                <Condition Binding="{Binding AlertDisplayMode}" Value="Dot" />
+                                            </MultiDataTrigger.Conditions>
                                             <Setter TargetName="UnreadDot" Property="Visibility" Value="Visible" />
-                                            <Setter TargetName="UnreadBadge" Property="Visibility" Value="Collapsed" />
-                                        </DataTrigger>
+                                        </MultiDataTrigger>
                                         <DataTrigger Binding="{Binding AlertDisplayMode}" Value="Count">
-                                            <Setter TargetName="UnreadDot" Property="Visibility" Value="Collapsed" />
                                             <Setter TargetName="UnreadBadge" Property="Visibility" Value="Visible" />
-                                        </DataTrigger>
-                                        <DataTrigger Binding="{Binding AlertDisplayMode}" Value="None">
-                                            <Setter TargetName="UnreadDot" Property="Visibility" Value="Collapsed" />
-                                            <Setter TargetName="UnreadBadge" Property="Visibility" Value="Collapsed" />
                                         </DataTrigger>
                                         <DataTrigger Binding="{Binding IsMouseOver, RelativeSource={RelativeSource AncestorType=ListBoxItem}}" Value="True">
                                             <Setter TargetName="EntryCloseButton" Property="Opacity" Value="1" />

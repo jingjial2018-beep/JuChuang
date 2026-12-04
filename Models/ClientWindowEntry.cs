@@ -356,6 +356,9 @@ public sealed class ClientWindowEntry : INotifyPropertyChanged
 
     public bool HasMessageAlert => _alertDisplayMode != AlertDisplayMode.None;
 
+    // Invalidates in-flight badge captures across account viewing and dismissal.
+    internal long BadgeObservationVersion { get; set; }
+
     /// <summary>
     /// 用户点击账号后，是否等待下一次截图确认清零。
     /// true = 等待下一次检测，截图确认已读后才真正清零（避免误清）。
