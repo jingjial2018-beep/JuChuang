@@ -8,6 +8,7 @@ using System.Windows.Controls;
 using System.Windows.Interop;
 using System.Windows.Threading;
 using System.Xml.Linq;
+using Microsoft.Toolkit.Uwp.Notifications;
 using JuChuang;
 using JuChuang.Controls;
 using JuChuang.Models;
@@ -474,7 +475,11 @@ internal static class Program
         var start = process.StartTime.ToUniversalTime().Ticks;
         var entry = new ClientWindowEntry(client.Handle, process.Id, "Weixin", "Weixin",
             ClientKind.WeChat, "Toast fixture", null, ClientSessionState.Main) { ProcessStartUtcTicks = start };
-        var target = $"account=fixture-account&pid={process.Id}&start={start}";
+        var processTarget = new ToastArguments()
+            .Add("pid", process.Id)
+            .Add("start", start.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        var pidOnly = processTarget.ToString();
+        var target = processTarget.Add("account", "fixture-account").ToString();
         try
         {
             window.Loaded -= (RoutedEventHandler)Delegate.CreateDelegate(typeof(RoutedEventHandler), window,
@@ -512,7 +517,7 @@ internal static class Program
             Assert(selection.GetValue(window) is null && Field(window, "_pendingToastActivation") is null,
                 "locked activation followed a reused account slot");
 
-            Call(window, "ActivateFromToast", $"pid={process.Id}&start={start}");
+            Call(window, "ActivateFromToast", pidOnly);
             Assert(selection.GetValue(window) is null, "unidentified WeChat Toast routed by PID alone");
         }
         finally
