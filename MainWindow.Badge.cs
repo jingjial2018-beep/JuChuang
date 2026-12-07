@@ -332,14 +332,17 @@ public partial class MainWindow
         {
             // 首次扫描只建立基线；后续从无到有或可靠数字增长才是新未读。
             var shouldNotify = BadgeAttentionPolicy.IsNewUnread(stable.Stable, detection);
+            var shouldToast = entry.Kind == ClientKind.WeChat
+                ? BadgeAttentionPolicy.ObserveCountedUnread(ref stable.CountedUnreadBaseline, detection)
+                : shouldNotify;
             ApplyDetection(entry, detection);
             stable.Stable = detection;
             stable.Pending = null;
             stable.PendingSince = null;
-            if (shouldNotify)
+            if (shouldNotify || shouldToast)
             {
                 DiagnosticLogService.WriteActivityEvent("badge-new-unread-confirmed", entry.ProcessId);
-                NotifyAccountAttention(entry);
+                NotifyAccountAttention(entry, shouldNotify, shouldToast);
             }
         }
         else if (stable.Pending.HasValue && IsResultEqual(stable.Pending.Value, detection))
@@ -347,6 +350,7 @@ public partial class MainWindow
             // 无角标仍需连续两次确认，避免动画帧造成误清零。
             ApplyDetection(entry, detection);
             stable.Stable = detection;
+            stable.CountedUnreadBaseline = 0;
             stable.Pending = null;
             stable.PendingSince = null;
         }
@@ -360,6 +364,7 @@ public partial class MainWindow
             {
                 // 新账号首次无角标可直接作为基线，不需要等待第二次扫描。
                 stable.Stable = detection;
+                stable.CountedUnreadBaseline = 0;
                 ApplyDetection(entry, detection);
             }
         }
@@ -421,6 +426,7 @@ public partial class MainWindow
     private sealed class BadgeStableState
     {
         public BadgeResult? Stable;
+        public int? CountedUnreadBaseline;
         public BadgeResult? Pending;
         public DateTime? PendingSince;
     }

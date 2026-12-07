@@ -377,17 +377,20 @@ public partial class MainWindow
     /// 把“某个账号请求注意”统一映射到JNest自身的提醒。
     /// 不读取消息正文；任务栏闪烁与账号红点/数字是两条独立显示通道。
     /// </summary>
-    private void NotifyAccountAttention(ClientWindowEntry entry)
+    private void NotifyAccountAttention(ClientWindowEntry entry, bool notifyActivity, bool notifyToast)
     {
         if (_isClosing || ReferenceEquals(entry, _viewedBadgeEntry))
         {
             return;
         }
 
-        ShowTemporaryStatus($"{entry.DisplayName} 收到新消息。", TimeSpan.FromSeconds(5), entry);
         var doNotDisturb = _settings.IsDoNotDisturbActive(TimeOnly.FromDateTime(DateTime.Now));
-        if (!doNotDisturb && _settings.EnableNotificationSound)
-            SystemSounds.Exclamation.Play();
+        if (notifyActivity)
+        {
+            ShowTemporaryStatus($"{entry.DisplayName} 收到新消息。", TimeSpan.FromSeconds(5), entry);
+            if (!doNotDisturb && _settings.EnableNotificationSound)
+                SystemSounds.Exclamation.Play();
+        }
 
         var managerHandle = new WindowInteropHelper(this).Handle;
         if (managerHandle == IntPtr.Zero)
@@ -398,13 +401,13 @@ public partial class MainWindow
         // Windows toast is shown only when the manager is truly in the
         // background (or minimized). A different selected account in an
         // otherwise foreground JNest should not produce a popup.
-        if (!doNotDisturb && (IsJNestProtected || !IsManagerInForeground())
+        if (notifyToast && !doNotDisturb && (IsJNestProtected || !IsManagerInForeground())
             && _settings.EnableToastNotifications)
         {
             ShowAccountNotification(entry);
         }
 
-        if (!_settings.EnableTaskbarFlash) return;
+        if (!notifyActivity || !_settings.EnableTaskbarFlash) return;
 
         var flashInfo = new NativeMethods.FLASHWINFO
         {

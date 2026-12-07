@@ -68,6 +68,8 @@ var notificationCases = new (string Name, BadgeResult? Previous, BadgeResult Cur
         new BadgeResult(true, 1, BadgeConfidenceLevel.High), false),
     ("new unread after clear notifies", new BadgeResult(false, 0, BadgeConfidenceLevel.NoBadge),
         new BadgeResult(true, 1, BadgeConfidenceLevel.High), true),
+    ("new unread dot still qualifies for the general attention policy",
+        BadgeResult.NoBadge, BadgeResult.Dot, true),
     ("unchanged count does not notify", new BadgeResult(true, 2, BadgeConfidenceLevel.High),
         new BadgeResult(true, 2, BadgeConfidenceLevel.High), false),
     ("higher count notifies", new BadgeResult(true, 2, BadgeConfidenceLevel.High),
@@ -82,6 +84,33 @@ foreach (var sample in notificationCases)
     Console.WriteLine($"Badge policy: {sample.Name}: {(actual == sample.Expected ? "PASS" : "FAIL")}");
 }
 
+var firstUnread = new BadgeResult(true, 1, BadgeConfidenceLevel.High);
+var secondUnread = new BadgeResult(true, 2, BadgeConfidenceLevel.High);
+var countedUnreadCases = new (string Name, int? Baseline,
+    (BadgeResult Observation, bool Toast)[] Steps)[]
+{
+    ("initial unread after an unread dot stays silent", null,
+        [(BadgeResult.Dot, false), (firstUnread, false), (secondUnread, true)]),
+    ("only the count after a confirmed clear may notify", 0,
+        [(BadgeResult.Dot, false), (firstUnread, true), (firstUnread, false)]),
+    ("a dot cannot turn an unchanged count into a new message", 1,
+        [(BadgeResult.Dot, false), (firstUnread, false), (secondUnread, true)]),
+    ("a dot cannot hide a real increase", 1,
+        [(BadgeResult.Dot, false), (secondUnread, true)]),
+    ("a decrease updates the baseline silently", 2,
+        [(firstUnread, false), (secondUnread, true)])
+};
+foreach (var sample in countedUnreadCases)
+{
+    var count = sample.Baseline;
+    var passed = true;
+    foreach (var (observation, toast) in sample.Steps)
+    {
+        passed &= BadgeAttentionPolicy.ObserveCountedUnread(ref count, observation) == toast;
+    }
+    if (!passed) failures.Add(sample.Name);
+    Console.WriteLine($"WeChat toast policy: {sample.Name}: {(passed ? "PASS" : "FAIL")}");
+}
 
 var discoverySamples = new (string Name, string ProcessName, string Title,
     string WindowClass, bool ExpectedMatch, ClientKind ExpectedKind)[]

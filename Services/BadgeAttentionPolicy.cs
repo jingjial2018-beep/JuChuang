@@ -6,6 +6,19 @@ namespace JuChuang.Services;
 /// </summary>
 internal static class BadgeAttentionPolicy
 {
+    // A dot can appear while the same count is being re-rendered.
+    internal static bool ObserveCountedUnread(ref int? previousCount, BadgeResult confirmed)
+    {
+        if (confirmed.Confidence != BadgeConfidenceLevel.High)
+        {
+            return false;
+        }
+
+        bool increased = previousCount.HasValue && confirmed.Number > previousCount.Value;
+        previousCount = confirmed.Number;
+        return increased;
+    }
+
     internal static bool IsNewUnread(BadgeResult? previousStable, BadgeResult current)
     {
         if (previousStable is null || current.Confidence == BadgeConfidenceLevel.NoBadge)
