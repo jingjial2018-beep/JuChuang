@@ -26,9 +26,9 @@ public partial class MainWindow
     public Task UnlockForReview() => TryUnlockAsync();
     private void ShowHostedModalDialog(Window dialog) => throw new InvalidOperationException("Unexpected password setup dialog");
     private void DismissAccountToast(ClientWindowEntry entry) { }
+    private void TryApplyPendingToastActivation() { }
     private void ShowSelectedEntry() { }
     private Task TryScanAndAttachAsync() { ScanEntered.TrySetResult(); return ScanCompletion.Task; }
-    private static long? TryGetProcessStartUtcTicks(int pid) => null;
 }
 
 public sealed class ReviewHost

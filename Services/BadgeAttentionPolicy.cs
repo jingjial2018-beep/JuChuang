@@ -1,3 +1,5 @@
+using JuChuang.Models;
+
 namespace JuChuang.Services;
 
 /// <summary>
@@ -6,6 +8,20 @@ namespace JuChuang.Services;
 /// </summary>
 internal static class BadgeAttentionPolicy
 {
+    internal static bool RequiresConfirmation(ClientKind kind, BadgeResult? previousStable,
+        int? countedBaseline, BadgeResult current, bool isViewed)
+    {
+        if (current.Confidence == BadgeConfidenceLevel.NoBadge)
+            return previousStable is { HasAlert: true };
+
+        // Seeing an increase in the foreground consumes it silently. Holding
+        // it for the next scan could announce it after the user switches away.
+        return kind == ClientKind.WeChat
+            && current.Confidence == BadgeConfidenceLevel.High
+            && countedBaseline is { } previous
+            && (current.Number < previous || (!isViewed && current.Number > previous));
+    }
+
     // A dot can appear while the same count is being re-rendered.
     internal static bool ObserveCountedUnread(ref int? previousCount, BadgeResult confirmed)
     {

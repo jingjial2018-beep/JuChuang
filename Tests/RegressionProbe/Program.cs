@@ -42,6 +42,7 @@ internal static class Program
                 await Run("Parked window detaches and reattaches without losing its desktop state", ParkedDetachAndReattach);
                 await Run("Owned primary discovery validates owner, HWND, PID and start", DiscoveryAndAttach);
                 await Run("Toast and second launch use complete tray restore", TrayRestore);
+                await Run("Toast waits for discovery and rejects a changed locked account", ToastActivationAccountResolution);
                 await Run("Viewed accounts discard stale captures and retain fresh unread alerts", StaleToastObservation);
                 await Run("Settings dialog shows save failure and retry result", SettingsDialogFailure);
                 await Run("DND equal endpoints show all-day warning without changing policy", DndAllDayHint);
@@ -53,6 +54,7 @@ internal static class Program
                 await Run("Status bar shows date and weekday only", StatusClock);
                 await Run("Exit dialog buttons share the About dialog interaction style", ExitDialogButtonStyle);
                 await Run("Password dialog collapses empty error space", PasswordDialogSpacing);
+                await Run("Unlock arrow shares the password field and supports keyboard submission", UnlockFieldLayout);
                 await Run("Detached account removal leaves its process running", DetachedAccountRemoval);
                 await Run("Exit-all queues JNest close after the original Closing event", ExitAllDeferredClose);
                 await Run("Main-window save failures never report success and settings retry persists pending changes", MainWindowSettingsFailure);
@@ -398,6 +400,7 @@ internal static class Program
         var one = new BadgeResult(true, 1, BadgeConfidenceLevel.High);
         var two = new BadgeResult(true, 2, BadgeConfidenceLevel.High);
         var submitted = (Dictionary<ClientWindowEntry, DateTime>)Field(window, "_lastAccountToast")!;
+        var observedUtc = DateTime.UtcNow;
 
         try
         {
@@ -414,14 +417,36 @@ internal static class Program
             Assert(Field(window, "_pendingMessageEntry") is null, "viewed account raised an alert");
             Call(window, "SetViewedBadgeEntry", new object[] { null! });
             Assert(!Apply(two, whileViewing) && entry.MessageAlertCount == 1, "late capture consumed the next unread edge");
-            Assert(Apply(two, entry.BadgeObservationVersion), "fresh event was discarded");
+            var wrongCount = new BadgeResult(true, 10, BadgeConfidenceLevel.High);
+            Assert(Apply(wrongCount, entry.BadgeObservationVersion) && entry.MessageAlertCount == 1
+                && Field(window, "_pendingMessageEntry") is null, "one OCR frame raised an alert");
+            Assert(Apply(one, entry.BadgeObservationVersion) && entry.MessageAlertCount == 1
+                && Field(window, "_pendingMessageEntry") is null, "reading returned to baseline and re-alerted");
+            Assert(Apply(two, entry.BadgeObservationVersion) && entry.MessageAlertCount == 1,
+                "one numeric change overwrote the baseline");
+            Assert(Apply(two, entry.BadgeObservationVersion, 20) && entry.MessageAlertCount == 1,
+                "back-to-back observations confirmed the same frame");
+            Assert(Apply(two, entry.BadgeObservationVersion) && entry.MessageAlertCount == 2,
+                "confirmed numeric change was discarded");
             Assert(ReferenceEquals(Field(window, "_pendingMessageEntry"), entry), "fresh event did not reach notification path");
 
             submitted[entry] = DateTime.UtcNow;
+            var beforeDip = entry.BadgeObservationVersion;
+            Assert(Apply(one, beforeDip) && entry.MessageAlertCount == 2, "a transient lower count reset the baseline");
+            Assert(Apply(two, beforeDip) && entry.MessageAlertCount == 2 && submitted.ContainsKey(entry),
+                "returning to the same count changed the existing Toast");
+
             var beforeClear = entry.BadgeObservationVersion;
-            Assert(Apply(empty, beforeClear) && submitted.ContainsKey(entry), "single blank frame retired the toast");
+            Assert(Apply(empty, beforeClear) && submitted.ContainsKey(entry), "single empty frame retired the toast");
+            Call(window, "DiscardPendingBadgeObservation", entry);
+            Assert(Apply(empty, beforeClear) && submitted.ContainsKey(entry),
+                "an unavailable frame did not break consecutive clear observations");
             Assert(Apply(empty, beforeClear) && !submitted.ContainsKey(entry) && !entry.HasMessageAlert,
                 "confirmed clear did not retire the toast");
+            var afterClear = entry.BadgeObservationVersion;
+            Assert(Apply(one, afterClear) && !entry.HasMessageAlert, "unconfirmed read-to-unread transition");
+            Assert(Apply(one, afterClear) && entry.MessageAlertCount == 1,
+                "confirmed read-to-unread transition did not update the count");
         }
         finally
         {
@@ -429,8 +454,75 @@ internal static class Program
         }
         return Task.CompletedTask;
 
-        bool Apply(BadgeResult result, long version)
-            => (bool)Call(window, "TryApplyBadgeObservation", entry, result, version, null!)!;
+        bool Apply(BadgeResult result, long version, int gapMs = 450)
+        {
+            observedUtc = observedUtc.AddMilliseconds(gapMs);
+            return (bool)Call(window, "TryApplyBadgeObservation", entry, result, version, observedUtc, null!)!;
+        }
+    }
+
+    private static Task ToastActivationAccountResolution()
+    {
+        EnsureResources();
+        var type = typeof(App).Assembly.GetType("JuChuang.MainWindow")!;
+        var window = (Window)Activator.CreateInstance(type)!;
+        var selection = type.GetProperty("SelectedEntry")!;
+        var entries = (ICollection<ClientWindowEntry>)type.GetProperty("Entries")!.GetValue(window)!;
+        var lockState = (JNestLockState)Field(window, "_lockState")!;
+        using var client = new HwndSource(new HwndSourceParameters("JNest Toast Account Fixture"));
+        using var process = Process.GetCurrentProcess();
+        var start = process.StartTime.ToUniversalTime().Ticks;
+        var entry = new ClientWindowEntry(client.Handle, process.Id, "Weixin", "Weixin",
+            ClientKind.WeChat, "Toast fixture", null, ClientSessionState.Main) { ProcessStartUtcTicks = start };
+        var target = $"account=fixture-account&pid={process.Id}&start={start}";
+        try
+        {
+            window.Loaded -= (RoutedEventHandler)Delegate.CreateDelegate(typeof(RoutedEventHandler), window,
+                type.GetMethod("Window_Loaded", BindingFlags.Instance | BindingFlags.NonPublic)!);
+            window.SourceInitialized -= (EventHandler)Delegate.CreateDelegate(typeof(EventHandler), window,
+                type.GetMethod("Window_SourceInitialized", BindingFlags.Instance | BindingFlags.NonPublic)!);
+            window.WindowStartupLocation = WindowStartupLocation.Manual;
+            window.Left = -32000;
+            window.Top = -32000;
+            window.ShowActivated = false;
+
+            Call(window, "ActivateFromToast", target);
+            Assert(Field(window, "_pendingToastActivation") is not null && selection.GetValue(window) is null,
+                "activation was consumed before discovery");
+            entries.Add(entry);
+            Call(window, "TryApplyPendingToastActivation");
+            Assert(Field(window, "_pendingToastActivation") is not null && selection.GetValue(window) is null,
+                "a PID without matching WeChat identity routed the Toast");
+            entry.IdentityKey = "fixture-account";
+            Call(window, "TryApplyPendingToastActivation");
+            Assert(ReferenceEquals(selection.GetValue(window), entry) && Field(window, "_pendingToastActivation") is null,
+                "discovered matching account did not consume the pending activation");
+
+            selection.SetValue(window, null);
+            Assert(lockState.BeginLock(), "could not enter the locked activation scenario");
+            lockState.LockCompleted();
+            Call(window, "ActivateFromToast", target);
+            Assert(selection.GetValue(window) is null, "Toast selected an account while locked");
+            Assert(Field(window, "_pendingToastActivation") is not null, "locked activation was discarded");
+            entry.IdentityKey = "replacement-account";
+            entry.AccountGeneration++;
+            Assert(lockState.BeginUnlock(true), "could not leave the locked activation scenario");
+            lockState.UnlockCompleted();
+            Call(window, "TryApplyPendingToastActivation");
+            Assert(selection.GetValue(window) is null && Field(window, "_pendingToastActivation") is null,
+                "locked activation followed a reused account slot");
+
+            Call(window, "ActivateFromToast", $"pid={process.Id}&start={start}");
+            Assert(selection.GetValue(window) is null, "unidentified WeChat Toast routed by PID alone");
+        }
+        finally
+        {
+            if (lockState.Current == JNestLockState.Phase.Locked)
+            { lockState.BeginUnlock(true); lockState.UnlockCompleted(); }
+            entries.Clear();
+            CloseWithoutPrompt(window);
+        }
+        return Task.CompletedTask;
     }
 
     private static Task SettingsDialogFailure()
@@ -690,6 +782,10 @@ internal static class Program
                 "first password label is incorrect");
             Assert(dialog.SizeToContent == SizeToContent.Height,
                 "password dialog height no longer fits its content");
+            var field = (PasswordBox)Field(dialog, "NewPasswordBox")!;
+            Assert(dialog.Width < 410 && field.Height < 44
+                && ((FrameworkElement)dialog.Content).Width < 300,
+                "password setup did not become more compact");
             var error = (TextBlock)Field(dialog, "ErrorText")!;
             Assert(error.Visibility == Visibility.Collapsed,
                 "empty password error reserves space");
@@ -701,6 +797,29 @@ internal static class Program
                 "cleared password error still reserves space");
         }
         finally { dialog.Close(); }
+        return Task.CompletedTask;
+    }
+
+    private static Task UnlockFieldLayout()
+    {
+        EnsureResources();
+        var type = typeof(App).Assembly.GetType("JuChuang.MainWindow")!;
+        var window = (Window)Activator.CreateInstance(type)!;
+        try
+        {
+            var field = (PasswordBox)Field(window, "LockPasswordInput")!;
+            var arrow = (Button)Field(window, "UnlockJNestButton")!;
+            Assert(ReferenceEquals(field.Parent, arrow.Parent) && Grid.GetColumn(arrow) > Grid.GetColumn(field),
+                "unlock arrow is outside the password field or on the wrong side");
+            Assert(arrow.Content is System.Windows.Shapes.Path && arrow.IsDefault
+                && System.Windows.Automation.AutomationProperties.GetName(arrow) == "解锁",
+                "unlock arrow lacks its glyph, keyboard default or accessible name");
+            var error = (TextBlock)Field(window, "LockErrorText")!;
+            Assert(error.Visibility == Visibility.Collapsed, "an empty unlock error added a gap");
+            error.Text = "密码不正确";
+            Assert(error.Visibility == Visibility.Visible, "unlock error text did not become visible");
+        }
+        finally { CloseWithoutPrompt(window); }
         return Task.CompletedTask;
     }
 

@@ -606,7 +606,11 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         // 失败后不再追加“补扫”：ScanAndAttachAsync 在 finally 中释放扫描锁，5 秒周期的
         // 扫描定时器会自然重新发现窗口状态；额外补扫在持续失败时只会让失败次数和负载翻倍。
         await GuardedRunner.RunAsync(
-            () => ScanAndAttachAsync(),
+            async () =>
+            {
+                await ScanAndAttachAsync();
+                TryApplyPendingToastActivation();
+            },
             exception => ReportBackgroundFailure(nameof(ScanAndAttachAsync), exception));
     }
 
@@ -679,7 +683,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         var processId = entry.ProcessId;
         DismissAccountToast(entry);
         _queuedImmediateBadgeScans.Remove(entry);
-        _pendingClearRechecks.Remove(entry);
+        _pendingBadgeRechecks.Remove(entry);
         _badgeStableState.Remove(entry);
         _lastClientActivityScan.Remove(entry);
         _activityRetryGeneration.Remove(entry);
@@ -780,6 +784,8 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         ClientWindowEntry entry,
         WindowCandidate candidate)
     {
+        if (entry.Handle != candidate.Handle) InvalidateBadgeObservation(entry);
+
         // 同一微信进程从 Main/Rebinding 回到 Login，视为可能发生账号切换。
         // 先结束上一账号代际，再接收新的 Login/Main 资料，避免昵称、头像、
         // 自定义名称和未读状态串到下一账号。
@@ -821,7 +827,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         UpdateTaskbarUnreadOverlay();
         entry.PendingClearAfterDetection = false;
         _queuedImmediateBadgeScans.Remove(entry);
-        _pendingClearRechecks.Remove(entry);
+        _pendingBadgeRechecks.Remove(entry);
         _badgeStableState.Remove(entry);
         _lastClientActivityScan.Remove(entry);
         _activityRetryGeneration.Remove(entry);
@@ -2243,7 +2249,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             entry.AlertDisplayMode = AlertDisplayMode.None;
             entry.PendingClearAfterDetection = false;
             _queuedImmediateBadgeScans.Remove(entry);
-            _pendingClearRechecks.Remove(entry);
+            _pendingBadgeRechecks.Remove(entry);
             _badgeStableState.Remove(entry);
         }
 
@@ -2289,6 +2295,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             RefreshSelectedProfileStatus(entry);
             DiagnosticLogService.WriteAccountEvent(entry, "profile-cache-restored");
         }
+        TryApplyPendingToastActivation();
     }
 
     private static AccountProfileState MapProfileFailureState(WeChatProfileFailureStage stage)

@@ -88,7 +88,8 @@ internal sealed class BadgeDetector
                 ? new StringBuilder() : null;
             var result = AnalyzeBitmap(bitmap, kind, dpiScale,
                 trace is null ? null : line => trace.Append(line).Append(';'));
-            return new BadgeCaptureAttempt(BadgeCaptureStatus.Completed,
+            return new BadgeCaptureAttempt(
+                result.HasValue ? BadgeCaptureStatus.Completed : BadgeCaptureStatus.Unavailable,
                 result, trace?.ToString());
         }
         catch
@@ -98,16 +99,16 @@ internal sealed class BadgeDetector
         }
     }
 
-    internal static BadgeResult DetectBitmap(Bitmap bitmap, ClientKind kind)
+    internal static BadgeResult? DetectBitmap(Bitmap bitmap, ClientKind kind)
         => AnalyzeBitmap(bitmap, kind, 1.0, null);
 
-    internal static BadgeResult DetectBitmap(Bitmap bitmap, ClientKind kind, double dpiScale)
+    internal static BadgeResult? DetectBitmap(Bitmap bitmap, ClientKind kind, double dpiScale)
         => AnalyzeBitmap(bitmap, kind, dpiScale, null);
 
-    internal static (BadgeResult Result, string Trace) DiagnoseBitmap(Bitmap bitmap, ClientKind kind)
+    internal static (BadgeResult? Result, string Trace) DiagnoseBitmap(Bitmap bitmap, ClientKind kind)
         => DiagnoseBitmap(bitmap, kind, 1.0);
 
-    internal static (BadgeResult Result, string Trace) DiagnoseBitmap(
+    internal static (BadgeResult? Result, string Trace) DiagnoseBitmap(
         Bitmap bitmap,
         ClientKind kind,
         double dpiScale)
@@ -117,7 +118,7 @@ internal sealed class BadgeDetector
         return (result, trace.ToString());
     }
 
-    private static BadgeResult AnalyzeBitmap(
+    private static BadgeResult? AnalyzeBitmap(
         Bitmap bitmap,
         ClientKind kind,
         double dpiScale,
@@ -180,7 +181,7 @@ internal sealed class BadgeDetector
         }
     }
 
-    private static BadgeResult DetectPixels(
+    private static BadgeResult? DetectPixels(
         byte[] pixels,
         int width,
         int height,
@@ -192,8 +193,13 @@ internal sealed class BadgeDetector
         // 只扫描左侧导航栏的聊天入口。这样不会把会话列表、通话页或归档页的
         // 角标误当成账号总未读数，也大幅减少截图识别开销。
         var region = GetSearchRegion(width, height, kind, dpiScale);
+        if (!HasRenderedNavigation(pixels, stride, region, dpiScale))
+        {
+            trace?.Invoke("navigation strip is blank");
+            return null;
+        }
 
-        var candidates = FindBadgeCandidates(pixels, width, height, stride, region, kind, dpiScale);
+        var candidates = FindBadgeCandidates(pixels, stride, region, kind, dpiScale);
         trace?.Invoke($"candidates={candidates.Count};boxes={string.Join("|", candidates.Select(c => $"({c.Left},{c.Top},{c.Width},{c.Height})"))}");
         if (candidates.Count == 0)
         {
@@ -204,10 +210,10 @@ internal sealed class BadgeDetector
         // 优先选择尺寸、填充率和椭圆比例最接近角标的候选。
         BadgeBox? selectedBadge = kind == ClientKind.WhatsApp
             ? SelectWhatsAppChatBadge(candidates, pixels, width, height, stride, dpiScale, trace)
-            : SelectWeChatNavigationBadge(candidates);
+            : SelectWeChatNavigationBadge(candidates, pixels, stride, region, dpiScale, trace);
         if (!selectedBadge.HasValue)
         {
-            trace?.Invoke("no candidate belongs to the WhatsApp chat entry");
+            trace?.Invoke("no candidate belongs to the chat navigation entry");
             return BadgeResult.NoBadge;
         }
 
@@ -289,13 +295,34 @@ internal sealed class BadgeDetector
     private static RelativeRegion GetSearchRegion(int width, int height,
         ClientKind kind, double dpiScale)
         => kind == ClientKind.WeChat
-            ? RelativeRegion.Create(width, height, 0.025, 0.14, 0.12, 0.38)
+            ? RelativeRegion.CreateLogicalPixels(width, height, dpiScale, 12, 165, 48, 264)
             : RelativeRegion.CreateLogicalPixels(width, height, dpiScale, 18, 180, 38, 235);
+
+    // PrintWindow may succeed before the client paints its contents. A flat
+    // navigation strip in either theme cannot prove that the badge cleared.
+    private static bool HasRenderedNavigation(byte[] pixels, int stride,
+        RelativeRegion region, double dpiScale)
+    {
+        var step = Math.Max(1, ScaleBadgeCoordinate(3, dpiScale));
+        var right = Math.Min(region.Right, ScaleBadgeCoordinate(104, dpiScale));
+        ReadPixel(pixels, stride, region.Left, region.Top, out var red, out var green, out var blue);
+        for (var y = region.Top; y <= region.Bottom; y += step)
+        {
+            for (var x = region.Left; x <= right; x += step)
+            {
+                ReadPixel(pixels, stride, x, y, out var r, out var g, out var b);
+                if (Math.Abs(r - red) >= 12 || Math.Abs(g - green) >= 12 || Math.Abs(b - blue) >= 12)
+                    return true;
+            }
+        }
+        return false;
+    }
+
+    private static int ScaleBadgeCoordinate(int logicalPixels, double dpiScale)
+        => (int)Math.Round(logicalPixels * dpiScale);
 
     private static List<BadgeBox> FindBadgeCandidates(
         byte[] pixels,
-        int width,
-        int height,
         int stride,
         RelativeRegion region,
         ClientKind kind,
@@ -323,13 +350,13 @@ internal sealed class BadgeDetector
         var candidates = new List<BadgeBox>(4);
         var minHeight = kind == ClientKind.WhatsApp
             ? Math.Max(8, (int)Math.Round(12 * dpiScale))
-            : Math.Max(8, (int)Math.Round(height * 0.012));
+            : Math.Max(7, ScaleBadgeCoordinate(7, dpiScale));
         var maxHeight = kind == ClientKind.WhatsApp
             ? Math.Max(minHeight, (int)Math.Round(58 * dpiScale))
-            : Math.Max(minHeight, (int)Math.Round(height * 0.09));
+            : Math.Max(minHeight, ScaleBadgeCoordinate(53, dpiScale));
         var maxWidth = kind == ClientKind.WhatsApp
             ? Math.Max(minHeight, (int)Math.Round(120 * dpiScale))
-            : Math.Max(minHeight, (int)Math.Round(height * 0.18));
+            : Math.Max(minHeight, ScaleBadgeCoordinate(102, dpiScale));
 
         for (var localY = 0; localY < scanHeight; localY++)
         {
@@ -411,17 +438,53 @@ internal sealed class BadgeDetector
         return candidates;
     }
 
-    /// <summary>
-    /// A wide WeChat window can include chat-list badges in its historical
-    /// search region. The navigation total is the leftmost badge; restrict
-    /// candidate ranking to its lane before applying the existing score.
-    /// </summary>
-    private static BadgeBox? SelectWeChatNavigationBadge(IReadOnlyList<BadgeBox> candidates)
+    private static BadgeBox? SelectWeChatNavigationBadge(IReadOnlyList<BadgeBox> candidates,
+        byte[] pixels, int stride, RelativeRegion region, double dpiScale, Action<string>? trace)
     {
-        if (candidates.Count == 0) return null;
-        var leftmostX = candidates.Min(candidate => candidate.Left);
-        return candidates.Where(candidate => candidate.Left - leftmostX <= 10)
-            .MaxBy(ScoreCandidate);
+        // A numeric badge may extend past the rail, but its left edge must
+        // still begin on it. In flat themes use a bounded, DPI-scaled lane.
+        var maxLeft = ScaleBadgeCoordinate(83, dpiScale);
+        var railEdge = DetectWeChatRailEdge(pixels, stride, region, dpiScale);
+        if (railEdge is { } edge)
+            maxLeft = Math.Min(maxLeft, edge + ScaleBadgeCoordinate(3, dpiScale));
+        trace?.Invoke($"wechat-rail-edge={railEdge};badge-max-left={maxLeft}");
+
+        var allowed = candidates.Where(candidate => candidate.Left <= maxLeft).ToArray();
+        if (allowed.Length == 0) return null;
+        var leftmost = allowed.Min(candidate => candidate.Left);
+        return allowed.Where(candidate => candidate.Left - leftmost <= ScaleBadgeCoordinate(6, dpiScale))
+            .OrderByDescending(ScoreCandidate)
+            .Select(candidate => (BadgeBox?)candidate)
+            .FirstOrDefault();
+    }
+
+    private static int? DetectWeChatRailEdge(byte[] pixels, int stride,
+        RelativeRegion region, double dpiScale)
+    {
+        var offset = Math.Max(1, ScaleBadgeCoordinate(3, dpiScale));
+        var xStep = Math.Max(1, ScaleBadgeCoordinate(1, dpiScale));
+        var yStep = Math.Max(1, ScaleBadgeCoordinate(11, dpiScale));
+        var lastX = Math.Min(region.Right - offset, ScaleBadgeCoordinate(116, dpiScale));
+        var sampleCount = (region.Bottom - region.Top) / yStep + 1;
+        if (sampleCount < 10) return null;
+
+        for (var x = ScaleBadgeCoordinate(44, dpiScale); x <= lastX; x += xStep)
+        {
+            var lighter = 0;
+            var darker = 0;
+            for (var y = region.Top; y <= region.Bottom; y += yStep)
+            {
+                ReadPixel(pixels, stride, x - offset, y, out var lr, out var lg, out var lb);
+                ReadPixel(pixels, stride, x + offset, y, out var rr, out var rg, out var rb);
+                var contrast = rr + rg + rb - lr - lg - lb;
+                if (contrast >= 21) lighter++;
+                if (contrast <= -21) darker++;
+            }
+            // Icons, avatars and row highlights do not form a continuous divider.
+            if (Math.Max(lighter, darker) * 5 >= sampleCount * 4)
+                return x;
+        }
+        return null;
     }
 
     private static BadgeBox? SelectWhatsAppChatBadge(
@@ -924,21 +987,6 @@ internal sealed class BadgeDetector
 
     private readonly record struct RelativeRegion(int Left, int Top, int Right, int Bottom)
     {
-        internal static RelativeRegion Create(
-            int width,
-            int height,
-            double left,
-            double right,
-            double top,
-            double bottom)
-        {
-            return new RelativeRegion(
-                Math.Clamp((int)(width * left), 0, width - 1),
-                Math.Clamp((int)(height * top), 0, height - 1),
-                Math.Clamp((int)(width * right), 0, width - 1),
-                Math.Clamp((int)(height * bottom), 0, height - 1));
-        }
-
         internal static RelativeRegion CreateLogicalPixels(
             int width,
             int height,
