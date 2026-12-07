@@ -32,7 +32,7 @@
             <TextBlock x:Name="AboutPrivacyHeadingText" Text="本地运行与隐私" FontSize="13" FontWeight="SemiBold" Foreground="#344054"
                        Margin="0,19,0,7"/>
             <TextBlock x:Name="AboutPrivacyText" TextWrapping="Wrap" LineHeight="21" FontSize="13" Foreground="#344054"
-                       Text="JNest 在本机接入和管理微信、WhatsApp 的桌面窗口，并根据客户端显示的未读状态提供提醒。消息收发等操作都在各自的客户端内完成。JNest 不修改原生客户端，不读取聊天正文，也不会将聊天记录或联系人信息上传或同步到云端。"/>
+                       Text="JNest 在本机接入和管理微信、WhatsApp 的桌面窗口，并根据客户端显示的未读状态提供提醒，消息收发等操作都在各自的客户端内完成。JNest 不修改原生客户端，不读取聊天正文，也不会将聊天记录或联系人信息上传或同步到云端。"/>
         </StackPanel>
         <Grid Grid.Row="3">
             <Grid.Resources>

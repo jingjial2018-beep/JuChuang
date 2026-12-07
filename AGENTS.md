@@ -2,6 +2,8 @@
 
 正式版基线以 GitHub 最新正式 Release 及其 Git Tag 为准。运行中 DPI 切换不作为现有版本已修复功能。
 
+当前源码版本为 v2.0.7。
+
 ## 任何修改源码之前
 1. 先读取 GitHub 最新**正式版** Release（`draft=false`, `prerelease=false`）及对应 Git Tag，核实 `stable` 基于该正式版，当前工程版本不得退回旧版；版本变化时更新此文档。
 2. **从 `stable` 新建独立 feature/fix 分支进行开发**。不得默认从旧 `main` 分支开始。旧 `main` 原工程版本为 0.3.33，与 1.0.7 正式版不同。

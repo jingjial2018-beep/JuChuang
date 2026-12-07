@@ -54,6 +54,7 @@ internal static class Program
                 await Run("About dialog copy fits without changing its fixed dimensions", AboutDialogContentAndLayout);
                 await Run("Status bar shows date and weekday only", StatusClock);
                 await Run("Exit dialog buttons share the About dialog interaction style", ExitDialogButtonStyle);
+                await Run("Client exit prompt and explanation align left", ClientExitTextAlignment);
                 await Run("Password dialog collapses empty error space", PasswordDialogSpacing);
                 await Run("Unlock arrow shares the password field and supports keyboard submission", UnlockFieldLayout);
                 await Run("Detached account removal leaves its process running", DetachedAccountRemoval);
@@ -727,7 +728,7 @@ internal static class Program
             var platform = (TextBlock)Field(dialog, "WindowsPlatformText")!;
             var confirm = (Button)Field(dialog, "AboutConfirmButton")!;
             const string expectedDescription = "JNest 是 Windows 本地多账号窗口管理工具，统一管理微信与 WhatsApp 桌面客户端，支持账号切换、窗口恢复和未读提醒，简化多账号管理。";
-            const string expectedPrivacy = "JNest 在本机接入和管理微信、WhatsApp 的桌面窗口，并根据客户端显示的未读状态提供提醒。消息收发等操作都在各自的客户端内完成。JNest 不修改原生客户端，不读取聊天正文，也不会将聊天记录或联系人信息上传或同步到云端。";
+            const string expectedPrivacy = "JNest 在本机接入和管理微信、WhatsApp 的桌面窗口，并根据客户端显示的未读状态提供提醒，消息收发等操作都在各自的客户端内完成。JNest 不修改原生客户端，不读取聊天正文，也不会将聊天记录或联系人信息上传或同步到云端。";
             Assert(description.Text == expectedDescription, "About product description does not match the approved copy");
             Assert(heading.Text == "本地运行与隐私", "About privacy heading changed");
             Assert(privacy.Text == expectedPrivacy, "About privacy copy does not match the approved copy");
@@ -843,6 +844,32 @@ internal static class Program
             "danger exit button uses a different interaction template");
         Assert(normal.Height == 40 && danger.Height == 40,
             "exit dialog button height differs from the About dialog");
+        return Task.CompletedTask;
+    }
+
+    private static Task ClientExitTextAlignment()
+    {
+        EnsureResources();
+        var type = typeof(App).Assembly.GetType("JuChuang.MainWindow")!;
+        var window = (Window)Activator.CreateInstance(type)!;
+        window.SourceInitialized -= (EventHandler)Delegate.CreateDelegate(typeof(EventHandler), window,
+            type.GetMethod("Window_SourceInitialized", BindingFlags.Instance | BindingFlags.NonPublic)!);
+        _ = new WindowInteropHelper(window).EnsureHandle();
+        try
+        {
+            var dialog = (Window)Call(window, "CreateExitDialog", "退出客户端",
+                "确定退出测试账号吗？\n将结束客户端进程并退出登录，未保存的内容可能丢失。", false, true)!;
+            try
+            {
+                var scroll = ((DockPanel)dialog.Content).Children.OfType<ScrollViewer>().Single();
+                var text = ((StackPanel)scroll.Content).Children.OfType<TextBlock>().ToArray();
+                Assert(text.Length == 2 && text.All(block =>
+                    block.TextAlignment == TextAlignment.Left && block.TextWrapping == TextWrapping.Wrap),
+                    "client exit text must wrap from a shared left edge");
+            }
+            finally { dialog.Close(); }
+        }
+        finally { CloseWithoutPrompt(window); }
         return Task.CompletedTask;
     }
 

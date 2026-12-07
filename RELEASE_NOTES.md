@@ -1,6 +1,6 @@
 # JNest 发布记录索引
 
-**已发布正式版基线：** [v2.0.3](https://github.com/jingjial2018-beep/JuChuang/releases/tag/v2.0.3)。本源码准备 v2.0.4；当前功能、下载与安装说明请参阅 [README](README.md)，本版变更参阅 [v2.0.4 发布说明](RELEASE_NOTES-v2.0.4.md)。[最新正式版入口](https://github.com/jingjial2018-beep/JuChuang/releases/latest)可查看实际发布状态。
+当前源码为 v2.0.7，本版变更见 [v2.0.7 发布说明](RELEASE_NOTES-v2.0.7.md)。当前功能、下载与安装说明见 [README](README.md)，实际发布状态见 [最新正式版](https://github.com/jingjial2018-beep/JuChuang/releases/latest)。
 
 **说明：** 本文档保留早期 Beta / RC 和 v0.3.x 的历史开发记录，并非当前功能清单。历史实验可能已取消或重做；具体能力以当前 [README](README.md)、最新正式版 Release 和实际源码为准。
 
