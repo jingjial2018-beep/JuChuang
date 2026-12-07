@@ -6,7 +6,6 @@ using System.Windows.Interop;
 using System.Windows.Threading;
 using JuChuang.Models;
 using JuChuang.Services;
-using WinForms = System.Windows.Forms;
 
 namespace JuChuang;
 
@@ -25,8 +24,13 @@ public partial class MainWindow
     private static readonly TimeSpan ClientActivityDebounce = TimeSpan.FromMilliseconds(750);
     private static readonly TimeSpan AccountToastCooldown = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan AccountToastLifetime = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan ToastActivationWindow = TimeSpan.FromMinutes(2);
     private const string AccountToastGroup = "jnest-account-messages";
     private readonly Dictionary<ClientWindowEntry, DateTime> _lastAccountToast = [];
+    private PendingToastActivation? _pendingToastActivation;
+
+    private sealed record PendingToastActivation(string? Account, int ProcessId, long? ProcessStartUtcTicks,
+        DateTime ExpiresUtc, ClientWindowEntry? BoundEntry = null, int BoundGeneration = 0);
 
     private void Window_SourceInitialized(object? sender, EventArgs e)
     {
@@ -288,6 +292,7 @@ public partial class MainWindow
         _lastClientActivityScan.Clear();
         _activityRetryGeneration.Clear();
         _lastAccountToast.Clear();
+        _pendingToastActivation = null;
     }
 
     private void OnClientWindowEvent(
@@ -377,17 +382,20 @@ public partial class MainWindow
     /// 把“某个账号请求注意”统一映射到JNest自身的提醒。
     /// 不读取消息正文；任务栏闪烁与账号红点/数字是两条独立显示通道。
     /// </summary>
-    private void NotifyAccountAttention(ClientWindowEntry entry)
+    private void NotifyAccountAttention(ClientWindowEntry entry, bool notifyActivity, bool notifyToast)
     {
         if (_isClosing || ReferenceEquals(entry, _viewedBadgeEntry))
         {
             return;
         }
 
-        ShowTemporaryStatus($"{entry.DisplayName} 收到新消息。", TimeSpan.FromSeconds(5), entry);
         var doNotDisturb = _settings.IsDoNotDisturbActive(TimeOnly.FromDateTime(DateTime.Now));
-        if (!doNotDisturb && _settings.EnableNotificationSound)
-            SystemSounds.Exclamation.Play();
+        if (notifyActivity)
+        {
+            ShowTemporaryStatus($"{entry.DisplayName} 收到新消息。", TimeSpan.FromSeconds(5), entry);
+            if (!doNotDisturb && _settings.EnableNotificationSound)
+                SystemSounds.Exclamation.Play();
+        }
 
         var managerHandle = new WindowInteropHelper(this).Handle;
         if (managerHandle == IntPtr.Zero)
@@ -398,13 +406,13 @@ public partial class MainWindow
         // Windows toast is shown only when the manager is truly in the
         // background (or minimized). A different selected account in an
         // otherwise foreground JNest should not produce a popup.
-        if (!doNotDisturb && (IsJNestProtected || !IsManagerInForeground())
+        if (notifyToast && !doNotDisturb && (IsJNestProtected || !IsManagerInForeground())
             && _settings.EnableToastNotifications)
         {
             ShowAccountNotification(entry);
         }
 
-        if (!_settings.EnableTaskbarFlash) return;
+        if (!notifyActivity || !_settings.EnableTaskbarFlash) return;
 
         var flashInfo = new NativeMethods.FLASHWINFO
         {
@@ -419,7 +427,6 @@ public partial class MainWindow
         DiagnosticLogService.WriteActivityEvent("taskbar-flash-requested", entry.ProcessId);
     }
 
-    /// <summary>Use the existing account avatar cache for Windows toast; retain a legacy tray fallback.</summary>
     private void ApplyNotificationPreferences()
     {
         // Disabling a channel stops its outstanding indicator without affecting
@@ -475,38 +482,83 @@ public partial class MainWindow
             if (_isClosing || _trayExitRequested
                 || Dispatcher.HasShutdownStarted || Dispatcher.HasShutdownFinished) return;
             RestoreFromTray();
+            if (IsJNestProtected) LockPasswordInput.Focus();
             if (string.IsNullOrWhiteSpace(argument) || argument == "activate") return;
             var parsed = ToastArguments.Parse(argument);
             var account = parsed.Contains("account") ? parsed["account"] : null;
             var pidText = parsed.Contains("pid") ? parsed["pid"] : null;
             int.TryParse(pidText, out var pid);
-            var match = !string.IsNullOrWhiteSpace(account)
-                ? Entries.FirstOrDefault(e => string.Equals(e.IdentityKey, account, StringComparison.OrdinalIgnoreCase))
-                : null;
-            // A stale identity must never fall through to a reused PID. PID-only
-            // notifications are safe only when their process generation still matches.
-            if (match is null && string.IsNullOrWhiteSpace(account)
-                && parsed.Contains("start")
-                && long.TryParse(parsed["start"], out var start) && pid > 0
-                && TryGetProcessStartUtcTicks(pid) == start)
-                match = Entries.FirstOrDefault(e => e.ProcessId == pid);
-            if (IsJNestProtected)
+            long? started = pid > 0 && parsed.Contains("start")
+                && long.TryParse(parsed["start"], out var start) && start > 0 ? start : null;
+            if (string.IsNullOrWhiteSpace(account)) account = null;
+            if (account is null && started is null) return;
+
+            var target = new PendingToastActivation(account, pid, started, DateTime.UtcNow + ToastActivationWindow);
+            var match = Entries.FirstOrDefault(entry => CanRouteToast(target, entry));
+            _pendingToastActivation = match is null ? target : target with
             {
-                RememberLockedToastAccount(match);
-                LockPasswordInput.Focus();
-                return;
-            }
-            if (match is not null)
-            {
-                SelectedEntry = match;
-                AccountsList.SelectedItem = match;
-                DismissAccountToast(match);
-            }
+                BoundEntry = match,
+                BoundGeneration = match.AccountGeneration,
+            };
+            TryApplyPendingToastActivation();
         }
         catch (Exception exception)
         {
             DiagnosticLogService.WriteActivityEvent("toast-activation-" + exception.GetType().Name);
         }
+    }
+
+    private void TryApplyPendingToastActivation()
+    {
+        if (_pendingToastActivation is not { } target) return;
+        if (_isClosing || _trayExitRequested || DateTime.UtcNow >= target.ExpiresUtc)
+        {
+            _pendingToastActivation = null;
+            return;
+        }
+        if (IsJNestProtected) return;
+
+        var match = target.BoundEntry;
+        if (match is not null)
+        {
+            // A locked request cannot follow a slot that has switched accounts.
+            if (!Entries.Contains(match) || match.AccountGeneration != target.BoundGeneration
+                || !CanRouteToast(target, match))
+            {
+                _pendingToastActivation = null;
+                return;
+            }
+        }
+        else
+        {
+            match = Entries.FirstOrDefault(entry => CanRouteToast(target, entry));
+            if (match is null) return;
+        }
+
+        _pendingToastActivation = null;
+        SelectedEntry = match;
+        AccountsList.SelectedItem = match;
+        DismissAccountToast(match);
+    }
+
+    private bool CanRouteToast(PendingToastActivation target, ClientWindowEntry entry)
+    {
+        if (entry.SessionState != ClientSessionState.Main || IsProcessExiting(entry.ProcessId)) return false;
+        if (target.Account is { } account)
+        {
+            if (!string.Equals(entry.IdentityKey, account, StringComparison.OrdinalIgnoreCase)) return false;
+        }
+        else if (entry.Kind != ClientKind.WhatsApp)
+        {
+            // WeChat can switch accounts without restarting its process.
+            return false;
+        }
+
+        return (target.ProcessStartUtcTicks is not { } started
+                || (entry.ProcessId == target.ProcessId
+                    && (entry.ProcessStartUtcTicks is null || entry.ProcessStartUtcTicks == started)
+                    && TryGetProcessStartUtcTicks(entry.ProcessId) == started))
+            && IsVerifiedClientWindow(entry);
     }
 
     private void ShowAccountNotification(ClientWindowEntry entry)
@@ -523,6 +575,7 @@ public partial class MainWindow
             var toast = new ToastContentBuilder()
                 .AddText(title)
                 .AddText(body)
+                .AddAudio(new ToastAudio { Silent = true })
                 .AddArgument("account", entry.IdentityKey ?? "")
                 .AddArgument("pid", entry.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture));
             if (TryGetProcessStartUtcTicks(entry.ProcessId) is { } processStart)
@@ -565,9 +618,11 @@ public partial class MainWindow
         }
         catch (Exception exception)
         {
+            _lastAccountToast.Remove(entry);
             DiagnosticLogService.WriteActivityEvent(
-                "toast-fallback-" + exception.GetType().Name, entry.ProcessId);
-            _notifyIcon?.ShowBalloonTip(3000, title, body, WinForms.ToolTipIcon.None);
+                "toast-submit-failed-" + exception.GetType().Name, entry.ProcessId);
+            // Native balloon tips can play an independent Windows sound. The
+            // unread state and the selected attention channels still apply.
         }
     }
 

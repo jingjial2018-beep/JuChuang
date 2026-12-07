@@ -8,6 +8,7 @@ using System.Windows.Controls;
 using System.Windows.Interop;
 using System.Windows.Threading;
 using System.Xml.Linq;
+using Microsoft.Toolkit.Uwp.Notifications;
 using JuChuang;
 using JuChuang.Controls;
 using JuChuang.Models;
@@ -42,6 +43,7 @@ internal static class Program
                 await Run("Parked window detaches and reattaches without losing its desktop state", ParkedDetachAndReattach);
                 await Run("Owned primary discovery validates owner, HWND, PID and start", DiscoveryAndAttach);
                 await Run("Toast and second launch use complete tray restore", TrayRestore);
+                await Run("Toast waits for discovery and rejects a changed locked account", ToastActivationAccountResolution);
                 await Run("Viewed accounts discard stale captures and retain fresh unread alerts", StaleToastObservation);
                 await Run("Settings dialog shows save failure and retry result", SettingsDialogFailure);
                 await Run("DND equal endpoints show all-day warning without changing policy", DndAllDayHint);
@@ -52,8 +54,11 @@ internal static class Program
                 await Run("About dialog copy fits without changing its fixed dimensions", AboutDialogContentAndLayout);
                 await Run("Status bar shows date and weekday only", StatusClock);
                 await Run("Exit dialog buttons share the About dialog interaction style", ExitDialogButtonStyle);
+                await Run("Client exit prompt and explanation align left", ClientExitTextAlignment);
                 await Run("Password dialog collapses empty error space", PasswordDialogSpacing);
+                await Run("Unlock arrow shares the password field and supports keyboard submission", UnlockFieldLayout);
                 await Run("Detached account removal leaves its process running", DetachedAccountRemoval);
+                await Run("Repeated exit requests show one dialog and cancelling leaves JNest open", ExitChoiceLifecycle);
                 await Run("Exit-all queues JNest close after the original Closing event", ExitAllDeferredClose);
                 await Run("Main-window save failures never report success and settings retry persists pending changes", MainWindowSettingsFailure);
                 await Run("Guarded runner isolates asynchronous event failures", CoverageHarness.GuardedRunnerIsolation);
@@ -398,6 +403,7 @@ internal static class Program
         var one = new BadgeResult(true, 1, BadgeConfidenceLevel.High);
         var two = new BadgeResult(true, 2, BadgeConfidenceLevel.High);
         var submitted = (Dictionary<ClientWindowEntry, DateTime>)Field(window, "_lastAccountToast")!;
+        var observedUtc = DateTime.UtcNow;
 
         try
         {
@@ -414,14 +420,36 @@ internal static class Program
             Assert(Field(window, "_pendingMessageEntry") is null, "viewed account raised an alert");
             Call(window, "SetViewedBadgeEntry", new object[] { null! });
             Assert(!Apply(two, whileViewing) && entry.MessageAlertCount == 1, "late capture consumed the next unread edge");
-            Assert(Apply(two, entry.BadgeObservationVersion), "fresh event was discarded");
+            var wrongCount = new BadgeResult(true, 10, BadgeConfidenceLevel.High);
+            Assert(Apply(wrongCount, entry.BadgeObservationVersion) && entry.MessageAlertCount == 1
+                && Field(window, "_pendingMessageEntry") is null, "one OCR frame raised an alert");
+            Assert(Apply(one, entry.BadgeObservationVersion) && entry.MessageAlertCount == 1
+                && Field(window, "_pendingMessageEntry") is null, "reading returned to baseline and re-alerted");
+            Assert(Apply(two, entry.BadgeObservationVersion) && entry.MessageAlertCount == 1,
+                "one numeric change overwrote the baseline");
+            Assert(Apply(two, entry.BadgeObservationVersion, 20) && entry.MessageAlertCount == 1,
+                "back-to-back observations confirmed the same frame");
+            Assert(Apply(two, entry.BadgeObservationVersion) && entry.MessageAlertCount == 2,
+                "confirmed numeric change was discarded");
             Assert(ReferenceEquals(Field(window, "_pendingMessageEntry"), entry), "fresh event did not reach notification path");
 
             submitted[entry] = DateTime.UtcNow;
+            var beforeDip = entry.BadgeObservationVersion;
+            Assert(Apply(one, beforeDip) && entry.MessageAlertCount == 2, "a transient lower count reset the baseline");
+            Assert(Apply(two, beforeDip) && entry.MessageAlertCount == 2 && submitted.ContainsKey(entry),
+                "returning to the same count changed the existing Toast");
+
             var beforeClear = entry.BadgeObservationVersion;
-            Assert(Apply(empty, beforeClear) && submitted.ContainsKey(entry), "single blank frame retired the toast");
+            Assert(Apply(empty, beforeClear) && submitted.ContainsKey(entry), "single empty frame retired the toast");
+            Call(window, "DiscardPendingBadgeObservation", entry);
+            Assert(Apply(empty, beforeClear) && submitted.ContainsKey(entry),
+                "an unavailable frame did not break consecutive clear observations");
             Assert(Apply(empty, beforeClear) && !submitted.ContainsKey(entry) && !entry.HasMessageAlert,
                 "confirmed clear did not retire the toast");
+            var afterClear = entry.BadgeObservationVersion;
+            Assert(Apply(one, afterClear) && !entry.HasMessageAlert, "unconfirmed read-to-unread transition");
+            Assert(Apply(one, afterClear) && entry.MessageAlertCount == 1,
+                "confirmed read-to-unread transition did not update the count");
         }
         finally
         {
@@ -429,8 +457,79 @@ internal static class Program
         }
         return Task.CompletedTask;
 
-        bool Apply(BadgeResult result, long version)
-            => (bool)Call(window, "TryApplyBadgeObservation", entry, result, version, null!)!;
+        bool Apply(BadgeResult result, long version, int gapMs = 450)
+        {
+            observedUtc = observedUtc.AddMilliseconds(gapMs);
+            return (bool)Call(window, "TryApplyBadgeObservation", entry, result, version, observedUtc, null!)!;
+        }
+    }
+
+    private static Task ToastActivationAccountResolution()
+    {
+        EnsureResources();
+        var type = typeof(App).Assembly.GetType("JuChuang.MainWindow")!;
+        var window = (Window)Activator.CreateInstance(type)!;
+        var selection = type.GetProperty("SelectedEntry")!;
+        var entries = (ICollection<ClientWindowEntry>)type.GetProperty("Entries")!.GetValue(window)!;
+        var lockState = (JNestLockState)Field(window, "_lockState")!;
+        using var client = new HwndSource(new HwndSourceParameters("JNest Toast Account Fixture"));
+        using var process = Process.GetCurrentProcess();
+        var start = process.StartTime.ToUniversalTime().Ticks;
+        var entry = new ClientWindowEntry(client.Handle, process.Id, "Weixin", "Weixin",
+            ClientKind.WeChat, "Toast fixture", null, ClientSessionState.Main) { ProcessStartUtcTicks = start };
+        var processTarget = new ToastArguments()
+            .Add("pid", process.Id)
+            .Add("start", start.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        var pidOnly = processTarget.ToString();
+        var target = processTarget.Add("account", "fixture-account").ToString();
+        try
+        {
+            window.Loaded -= (RoutedEventHandler)Delegate.CreateDelegate(typeof(RoutedEventHandler), window,
+                type.GetMethod("Window_Loaded", BindingFlags.Instance | BindingFlags.NonPublic)!);
+            window.SourceInitialized -= (EventHandler)Delegate.CreateDelegate(typeof(EventHandler), window,
+                type.GetMethod("Window_SourceInitialized", BindingFlags.Instance | BindingFlags.NonPublic)!);
+            window.WindowStartupLocation = WindowStartupLocation.Manual;
+            window.Left = -32000;
+            window.Top = -32000;
+            window.ShowActivated = false;
+
+            Call(window, "ActivateFromToast", target);
+            Assert(Field(window, "_pendingToastActivation") is not null && selection.GetValue(window) is null,
+                "activation was consumed before discovery");
+            entries.Add(entry);
+            Call(window, "TryApplyPendingToastActivation");
+            Assert(Field(window, "_pendingToastActivation") is not null && selection.GetValue(window) is null,
+                "a PID without matching WeChat identity routed the Toast");
+            entry.IdentityKey = "fixture-account";
+            Call(window, "TryApplyPendingToastActivation");
+            Assert(ReferenceEquals(selection.GetValue(window), entry) && Field(window, "_pendingToastActivation") is null,
+                "discovered matching account did not consume the pending activation");
+
+            selection.SetValue(window, null);
+            Assert(lockState.BeginLock(), "could not enter the locked activation scenario");
+            lockState.LockCompleted();
+            Call(window, "ActivateFromToast", target);
+            Assert(selection.GetValue(window) is null, "Toast selected an account while locked");
+            Assert(Field(window, "_pendingToastActivation") is not null, "locked activation was discarded");
+            entry.IdentityKey = "replacement-account";
+            entry.AccountGeneration++;
+            Assert(lockState.BeginUnlock(true), "could not leave the locked activation scenario");
+            lockState.UnlockCompleted();
+            Call(window, "TryApplyPendingToastActivation");
+            Assert(selection.GetValue(window) is null && Field(window, "_pendingToastActivation") is null,
+                "locked activation followed a reused account slot");
+
+            Call(window, "ActivateFromToast", pidOnly);
+            Assert(selection.GetValue(window) is null, "unidentified WeChat Toast routed by PID alone");
+        }
+        finally
+        {
+            if (lockState.Current == JNestLockState.Phase.Locked)
+            { lockState.BeginUnlock(true); lockState.UnlockCompleted(); }
+            entries.Clear();
+            CloseWithoutPrompt(window);
+        }
+        return Task.CompletedTask;
     }
 
     private static Task SettingsDialogFailure()
@@ -629,7 +728,7 @@ internal static class Program
             var platform = (TextBlock)Field(dialog, "WindowsPlatformText")!;
             var confirm = (Button)Field(dialog, "AboutConfirmButton")!;
             const string expectedDescription = "JNest 是 Windows 本地多账号窗口管理工具，统一管理微信与 WhatsApp 桌面客户端，支持账号切换、窗口恢复和未读提醒，简化多账号管理。";
-            const string expectedPrivacy = "JNest 基于 Windows 系统窗口能力运行，仅临时处理窗口识别、接入管理和状态提醒所需的信息。本工具不修改微信 / WhatsApp 原生客户端，不读取聊天正文，也不上传或云端同步聊天记录与联系人信息。所有消息交互都在原生客户端内完成，JNest 只负责窗口调度。";
+            const string expectedPrivacy = "JNest 在本机接入和管理微信、WhatsApp 的桌面窗口，并根据客户端显示的未读状态提供提醒，消息收发等操作都在各自的客户端内完成。JNest 不修改原生客户端，不读取聊天正文，也不会将聊天记录或联系人信息上传或同步到云端。";
             Assert(description.Text == expectedDescription, "About product description does not match the approved copy");
             Assert(heading.Text == "本地运行与隐私", "About privacy heading changed");
             Assert(privacy.Text == expectedPrivacy, "About privacy copy does not match the approved copy");
@@ -690,6 +789,10 @@ internal static class Program
                 "first password label is incorrect");
             Assert(dialog.SizeToContent == SizeToContent.Height,
                 "password dialog height no longer fits its content");
+            var field = (PasswordBox)Field(dialog, "NewPasswordBox")!;
+            Assert(dialog.Width < 410 && field.Height < 44
+                && ((FrameworkElement)dialog.Content).Width < 300,
+                "password setup did not become more compact");
             var error = (TextBlock)Field(dialog, "ErrorText")!;
             Assert(error.Visibility == Visibility.Collapsed,
                 "empty password error reserves space");
@@ -701,6 +804,29 @@ internal static class Program
                 "cleared password error still reserves space");
         }
         finally { dialog.Close(); }
+        return Task.CompletedTask;
+    }
+
+    private static Task UnlockFieldLayout()
+    {
+        EnsureResources();
+        var type = typeof(App).Assembly.GetType("JuChuang.MainWindow")!;
+        var window = (Window)Activator.CreateInstance(type)!;
+        try
+        {
+            var field = (PasswordBox)Field(window, "LockPasswordInput")!;
+            var arrow = (Button)Field(window, "UnlockJNestButton")!;
+            Assert(ReferenceEquals(field.Parent, arrow.Parent) && Grid.GetColumn(arrow) > Grid.GetColumn(field),
+                "unlock arrow is outside the password field or on the wrong side");
+            Assert(arrow.Content is System.Windows.Shapes.Path && arrow.IsDefault
+                && System.Windows.Automation.AutomationProperties.GetName(arrow) == "解锁",
+                "unlock arrow lacks its glyph, keyboard default or accessible name");
+            var error = (TextBlock)Field(window, "LockErrorText")!;
+            Assert(error.Visibility == Visibility.Collapsed, "an empty unlock error added a gap");
+            error.Text = "密码不正确";
+            Assert(error.Visibility == Visibility.Visible, "unlock error text did not become visible");
+        }
+        finally { CloseWithoutPrompt(window); }
         return Task.CompletedTask;
     }
 
@@ -718,6 +844,32 @@ internal static class Program
             "danger exit button uses a different interaction template");
         Assert(normal.Height == 40 && danger.Height == 40,
             "exit dialog button height differs from the About dialog");
+        return Task.CompletedTask;
+    }
+
+    private static Task ClientExitTextAlignment()
+    {
+        EnsureResources();
+        var type = typeof(App).Assembly.GetType("JuChuang.MainWindow")!;
+        var window = (Window)Activator.CreateInstance(type)!;
+        window.SourceInitialized -= (EventHandler)Delegate.CreateDelegate(typeof(EventHandler), window,
+            type.GetMethod("Window_SourceInitialized", BindingFlags.Instance | BindingFlags.NonPublic)!);
+        _ = new WindowInteropHelper(window).EnsureHandle();
+        try
+        {
+            var dialog = (Window)Call(window, "CreateExitDialog", "退出客户端",
+                "确定退出测试账号吗？\n将结束客户端进程并退出登录，未保存的内容可能丢失。", false, true)!;
+            try
+            {
+                var scroll = ((DockPanel)dialog.Content).Children.OfType<ScrollViewer>().Single();
+                var text = ((StackPanel)scroll.Content).Children.OfType<TextBlock>().ToArray();
+                Assert(text.Length == 2 && text.All(block =>
+                    block.TextAlignment == TextAlignment.Left && block.TextWrapping == TextWrapping.Wrap),
+                    "client exit text must wrap from a shared left edge");
+            }
+            finally { dialog.Close(); }
+        }
+        finally { CloseWithoutPrompt(window); }
         return Task.CompletedTask;
     }
 
@@ -802,6 +954,94 @@ internal static class Program
             new XAttribute(XNamespace.Xmlns + "x", "http://schemas.microsoft.com/winfx/2006/xaml"),
             document.Root!.Element(ns + "Application.Resources")!.Nodes());
         app.Resources = (ResourceDictionary)System.Windows.Markup.XamlReader.Parse(resources.ToString());
+    }
+
+    private static async Task ExitChoiceLifecycle()
+    {
+        EnsureResources();
+        var type = typeof(App).Assembly.GetType("JuChuang.MainWindow")!;
+        foreach (var fromTray in new[] { true, false })
+        {
+            var window = (Window)Activator.CreateInstance(type)!;
+            window.Loaded -= (RoutedEventHandler)Delegate.CreateDelegate(typeof(RoutedEventHandler), window,
+                type.GetMethod("Window_Loaded", BindingFlags.Instance | BindingFlags.NonPublic)!);
+            window.SourceInitialized -= (EventHandler)Delegate.CreateDelegate(typeof(EventHandler), window,
+                type.GetMethod("Window_SourceInitialized", BindingFlags.Instance | BindingFlags.NonPublic)!);
+            window.WindowStartupLocation = WindowStartupLocation.Manual;
+            window.Left = -32000;
+            window.Top = -32000;
+            window.ShowActivated = false;
+
+            var closingCount = 0;
+            var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            window.Closing += (_, _) => closingCount++;
+            window.Closed += (_, _) => closed.SetResult();
+            try
+            {
+                window.Show();
+                if (fromTray)
+                {
+                    window.WindowState = WindowState.Minimized;
+                    Call(window, "HideToTray");
+                    Call(window, "ExitFromTray");
+                    Call(window, "ExitFromTray");
+                }
+                else
+                {
+                    window.Close();
+                }
+
+                var expectedClosingCount = fromTray ? 0 : 1;
+                Assert(closingCount == expectedClosingCount && !closed.Task.IsCompleted,
+                    "exit request started closing before confirmation");
+                await window.Dispatcher.InvokeAsync(() =>
+                {
+                    var dialog = (Window?)Call(window, "GetTopmostHostedModal");
+                    try
+                    {
+                        Assert(dialog is { IsVisible: true } && window.IsVisible && window.ShowInTaskbar
+                            && window.WindowState != WindowState.Minimized, "exit dialog or its owner was not restored");
+                        Call(window, "ExitFromTray");
+                        Assert(ReferenceEquals(dialog, Call(window, "GetTopmostHostedModal"))
+                            && window.OwnedWindows.OfType<Window>().Count(item => item.IsVisible) == 1
+                            && closingCount == expectedClosingCount, "another exit request opened a second dialog or closed the owner");
+                    }
+                    finally
+                    {
+                        dialog?.Close();
+                    }
+                }, DispatcherPriority.Background).Task;
+
+                Assert(window.IsVisible && !closed.Task.IsCompleted
+                    && closingCount == expectedClosingCount && !(bool)Field(window, "_exitChoicePending")!,
+                    "dismissing the exit dialog did not cancel the request");
+
+                Call(window, "ExitFromTray");
+                await window.Dispatcher.InvokeAsync(() =>
+                {
+                    var dialog = (Window?)Call(window, "GetTopmostHostedModal");
+                    try
+                    {
+                        Assert(dialog is { IsVisible: true }, "a cancelled exit left the dialog blocked");
+                        var buttons = ((DockPanel)dialog!.Content).Children.OfType<StackPanel>().Single();
+                        var label = fromTray ? "仅退出 JNest" : "全部退出";
+                        var button = buttons.Children.OfType<Button>().Single(item => Equals(item.Content, label));
+                        button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    }
+                    finally
+                    {
+                        if (dialog?.IsVisible == true) dialog.Close();
+                    }
+                }, DispatcherPriority.Background).Task;
+                await closed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                Assert(closingCount == expectedClosingCount + (fromTray ? 1 : 2),
+                    "the approved exit did not follow the expected close sequence");
+            }
+            finally
+            {
+                if (!closed.Task.IsCompleted) CloseWithoutPrompt(window);
+            }
+        }
     }
 
     private static async Task ExitAllDeferredClose()

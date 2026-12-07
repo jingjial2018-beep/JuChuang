@@ -8,14 +8,16 @@ namespace JuChuang;
 /// <summary>
 /// 未读消息角标轮询：
 /// 1) Shell/WinEvent 活动触发时立即检测对应账号
-/// 2) 前台每 4 秒复查所有账号；后台每轮轮流复查一个微信账号
-/// 3) 发现未读立即更新；只有“角标消失”需要连续两次确认，避免动画帧误清
+/// 2) 前台每 4 秒复查所有账号；后台每轮复查一个已接入账号
+/// 3) 清零和未查看微信账号的数字变化需要连续两次确认
 /// </summary>
 public partial class MainWindow
 {
-    // 前台每 4 秒校准；后台每轮只读一个微信账号，覆盖微信不发 Shell/WinEvent
-    // 的消息，同时避免过去“每轮截取所有后台窗口”带来的 DWM 抖动。
+    // Backstop accounts that do not raise a usable shell/window activity event.
     private static readonly TimeSpan BadgePollInterval = TimeSpan.FromMilliseconds(4000);
+    private static readonly TimeSpan BadgeConfirmationDelay = TimeSpan.FromMilliseconds(450);
+    private static readonly TimeSpan BadgeConfirmationMinGap = TimeSpan.FromMilliseconds(180);
+    private static readonly TimeSpan BadgeConfirmationWindow = TimeSpan.FromSeconds(5);
 
     private DispatcherTimer? _badgePollTimer;
     private readonly BadgeDetector _badgeDetector = new();
@@ -23,9 +25,7 @@ public partial class MainWindow
     private readonly HashSet<ClientWindowEntry> _queuedImmediateBadgeScans = [];
     private bool _foregroundCalibrationPending;
     private int _backgroundBadgeCursor;
-    // A pending clear must be confirmed quickly rather than waiting for the
-    // next 4-second foreground/background polling round.
-    private readonly HashSet<ClientWindowEntry> _pendingClearRechecks = [];
+    private readonly HashSet<ClientWindowEntry> _pendingBadgeRechecks = [];
     private readonly Dictionary<ClientWindowEntry, (IntPtr Handle, int ProcessId, int Generation, DateTime Utc)>
         _recentBadgeScans = [];
 
@@ -52,13 +52,13 @@ public partial class MainWindow
         _badgePollTimer?.Stop();
         _badgePollTimer = null;
         _queuedImmediateBadgeScans.Clear();
-        _pendingClearRechecks.Clear();
+        _pendingBadgeRechecks.Clear();
         _recentBadgeScans.Clear();
         _foregroundCalibrationPending = false;
     }
 
     /// <summary>
-    /// JNest重新回到前台时补做一次全量校准。后台只逐个复查微信，
+    /// JNest重新回到前台时补做一次全量校准。后台只逐个复查客户端，
     /// 避免集中 PrintWindow(PW_RENDERFULLCONTENT) 打断 GPU 合成。
     /// </summary>
     private void TriggerForegroundBadgeCalibration()
@@ -117,7 +117,7 @@ public partial class MainWindow
             return;
         }
 
-        // PrintWindow 可阻塞客户端渲染。后台只轮流检查一个微信窗口；
+        // PrintWindow 可阻塞客户端渲染。后台只轮流检查一个客户端窗口；
         // 全量校准仍等 JNest 回到前台后再做。
         var managerForeground = WindowHost.IsManagerContextForeground;
         if (!managerForeground) _foregroundCalibrationPending = true;
@@ -135,7 +135,7 @@ public partial class MainWindow
                 _recentBadgeScans.Remove(stale);
             var targets = Entries
                 .Where(entry => entry.IsAttached && entry.Handle != IntPtr.Zero
-                    && (managerForeground || entry.Kind == ClientKind.WeChat))
+                    && entry.SessionState == ClientSessionState.Main)
                 .ToArray();
 
             if (targets.Length == 0)
@@ -143,10 +143,12 @@ public partial class MainWindow
                 return;
             }
 
-            // 后台按账号轮转，避免同一轮集中截取多个微信窗口。
+            // Space out fallback captures across all attached accounts.
+            _backgroundBadgeCursor %= targets.Length;
             var selected = managerForeground
                 ? targets
-                : new[] { targets[_backgroundBadgeCursor++ % targets.Length] };
+                : new[] { targets[_backgroundBadgeCursor] };
+            if (!managerForeground) _backgroundBadgeCursor++;
             foreach (var entry in selected)
             {
                 if (!NativeMethods.IsWindow(entry.Handle)) continue;
@@ -216,47 +218,55 @@ public partial class MainWindow
     {
         entry.BadgeObservationVersion++;
         _recentBadgeScans.Remove(entry);
-        if (_badgeStableState.TryGetValue(entry, out var stable))
-        {
-            stable.Pending = null;
-            stable.PendingSince = null;
-        }
+        DiscardPendingBadgeObservation(entry);
     }
 
-    private void SchedulePendingClearConfirmation(ClientWindowEntry entry)
+    private void DiscardPendingBadgeObservation(ClientWindowEntry entry)
     {
-        if (!_pendingClearRechecks.Add(entry)) return;
+        if (_badgeStableState.TryGetValue(entry, out var stable))
+            stable.Pending = null;
+    }
+
+    private void ScheduleBadgeConfirmation(ClientWindowEntry entry, BadgeStableState state, DateTime now)
+    {
+        if (_badgePollTimer is null || now < state.NextQuickCheckUtc || !_pendingBadgeRechecks.Add(entry)) return;
+        // A continually changing badge should not create a rapid capture loop.
+        state.NextQuickCheckUtc = now.AddSeconds(2);
         var handle = entry.Handle;
         var processId = entry.ProcessId;
         var generation = entry.AccountGeneration;
+        var observationVersion = entry.BadgeObservationVersion;
         _ = Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(async () =>
         {
             try
             {
-                await Task.Delay(450);
+                await Task.Delay(BadgeConfirmationDelay);
                 if (_isClosing || !Entries.Contains(entry) || !entry.IsAttached
                     || entry.Handle != handle || entry.ProcessId != processId
-                    || entry.AccountGeneration != generation) return;
+                    || entry.AccountGeneration != generation
+                    || entry.BadgeObservationVersion != observationVersion
+                    || state.Pending is null) return;
                 TriggerImmediateBadgeScan(entry);
             }
             catch (Exception exception)
             {
-                ReportBackgroundFailure("PendingClearConfirmation", exception);
+                ReportBackgroundFailure(nameof(ScheduleBadgeConfirmation), exception);
             }
             finally
             {
-                _pendingClearRechecks.Remove(entry);
+                _pendingBadgeRechecks.Remove(entry);
             }
         }));
     }
 
     /// <summary>
     /// 对单个账号截图 + 识别 + 更新 UI。
-    /// 未读数字立即更新；无角标需要连续两次确认后才清除。
+    /// 失败截图不参与未读变化确认。
     /// </summary>
     private async Task ScanSingleAsync(ClientWindowEntry entry)
     {
-        if (!NativeMethods.IsWindow(entry.Handle) || IsProcessExiting(entry.ProcessId)) return;
+        if (entry.SessionState != ClientSessionState.Main
+            || !WindowBelongsToProcess(entry.Handle, entry.ProcessId) || IsProcessExiting(entry.ProcessId)) return;
 
         RefreshViewedBadgeEntry();
         var scannedHandle = entry.Handle;
@@ -270,29 +280,26 @@ public partial class MainWindow
         // 截图期间账号可能退出、重新登录或重建 HWND。旧结果绝不能写入新账号。
         if (_isClosing || IsProcessExiting(scannedProcessId)
             || !Entries.Contains(entry) || entry.Handle != scannedHandle
+            || entry.SessionState != ClientSessionState.Main
             || entry.ProcessId != scannedProcessId
             || entry.AccountGeneration != scannedGeneration
             || GetProcessExitVersion(scannedProcessId) != scannedExitVersion
-            || !NativeMethods.IsWindow(scannedHandle)) return;
+            || !WindowBelongsToProcess(scannedHandle, scannedProcessId)) return;
 
-        if (capture.Status is BadgeCaptureStatus.Skipped
-            or BadgeCaptureStatus.TimedOut
-            or BadgeCaptureStatus.WindowHung)
-        {
-            // A timeout, hung window or existing in-flight capture is not "no unread".
-            return;
-        }
+        if (capture.Status == BadgeCaptureStatus.Skipped) return;
 
         var result = capture.Result;
+        RefreshViewedBadgeEntry();
         if (result is null)
         {
-            // Unavailable captures must never be mistaken for "no unread".
-            DiagnosticLogService.WriteActivityEvent("badge-scan-unavailable", scannedProcessId);
+            if (entry.BadgeObservationVersion == observationVersion)
+                DiscardPendingBadgeObservation(entry);
+            if (capture.Status == BadgeCaptureStatus.Unavailable)
+                DiagnosticLogService.WriteActivityEvent("badge-scan-unavailable", scannedProcessId);
             return;
         }
 
-        RefreshViewedBadgeEntry();
-        if (TryApplyBadgeObservation(entry, result.Value, observationVersion, capture.Diagnostic))
+        if (TryApplyBadgeObservation(entry, result.Value, observationVersion, DateTime.UtcNow, capture.Diagnostic))
         {
             _recentBadgeScans[entry] = (scannedHandle, scannedProcessId,
                 scannedGeneration, DateTime.UtcNow);
@@ -304,7 +311,8 @@ public partial class MainWindow
     }
 
     private bool TryApplyBadgeObservation(
-        ClientWindowEntry entry, BadgeResult detection, long observationVersion, string? diagnostic)
+        ClientWindowEntry entry, BadgeResult detection, long observationVersion,
+        DateTime observedUtc, string? diagnostic)
     {
         // A capture that spans a viewing or account transition must not consume
         // the unread edge. A new capture can still recognize a subsequent message.
@@ -328,40 +336,35 @@ public partial class MainWindow
                 entry.ProcessId);
         }
 
-        if (detection.Confidence != BadgeConfidenceLevel.NoBadge)
+        if (BadgeAttentionPolicy.RequiresConfirmation(entry.Kind, stable.Stable,
+                stable.CountedUnreadBaseline, detection, ReferenceEquals(entry, _viewedBadgeEntry)))
         {
-            // 首次扫描只建立基线；后续从无到有或可靠数字增长才是新未读。
-            var shouldNotify = BadgeAttentionPolicy.IsNewUnread(stable.Stable, detection);
-            ApplyDetection(entry, detection);
-            stable.Stable = detection;
-            stable.Pending = null;
-            stable.PendingSince = null;
-            if (shouldNotify)
+            var gap = observedUtc - stable.PendingSince;
+            if (stable.Pending != detection || gap > BadgeConfirmationWindow)
             {
-                DiagnosticLogService.WriteActivityEvent("badge-new-unread-confirmed", entry.ProcessId);
-                NotifyAccountAttention(entry);
+                stable.Pending = detection;
+                stable.PendingSince = observedUtc;
+                ScheduleBadgeConfirmation(entry, stable, observedUtc);
+                return true;
             }
+            // Back-to-back shell events may return the same unpainted frame.
+            if (gap < BadgeConfirmationMinGap) return true;
         }
-        else if (stable.Pending.HasValue && IsResultEqual(stable.Pending.Value, detection))
+
+        var shouldNotify = BadgeAttentionPolicy.IsNewUnread(stable.Stable, detection);
+        var shouldToast = entry.Kind == ClientKind.WeChat
+            ? BadgeAttentionPolicy.ObserveCountedUnread(ref stable.CountedUnreadBaseline, detection)
+            : shouldNotify;
+        if (detection.Confidence == BadgeConfidenceLevel.NoBadge)
+            stable.CountedUnreadBaseline = 0;
+
+        stable.Stable = detection;
+        stable.Pending = null;
+        ApplyDetection(entry, detection);
+        if (shouldNotify || shouldToast)
         {
-            // 无角标仍需连续两次确认，避免动画帧造成误清零。
-            ApplyDetection(entry, detection);
-            stable.Stable = detection;
-            stable.Pending = null;
-            stable.PendingSince = null;
-        }
-        else
-        {
-            stable.Pending = detection;
-            stable.PendingSince = DateTime.UtcNow;
-            if (entry.PendingClearAfterDetection || entry.HasMessageAlert)
-                SchedulePendingClearConfirmation(entry);
-            if (stable.Stable is null)
-            {
-                // 新账号首次无角标可直接作为基线，不需要等待第二次扫描。
-                stable.Stable = detection;
-                ApplyDetection(entry, detection);
-            }
+            DiagnosticLogService.WriteActivityEvent("badge-new-unread-confirmed", entry.ProcessId);
+            NotifyAccountAttention(entry, shouldNotify, shouldToast);
         }
         return true;
     }
@@ -421,8 +424,10 @@ public partial class MainWindow
     private sealed class BadgeStableState
     {
         public BadgeResult? Stable;
+        public int? CountedUnreadBaseline;
         public BadgeResult? Pending;
-        public DateTime? PendingSince;
+        public DateTime PendingSince;
+        public DateTime NextQuickCheckUtc;
     }
 }
 

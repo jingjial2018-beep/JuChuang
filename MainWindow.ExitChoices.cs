@@ -3,6 +3,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Interop;
+using System.Windows.Threading;
 using JuChuang.Models;
 using JuChuang.Services;
 
@@ -12,7 +13,68 @@ public partial class MainWindow
 {
     private enum ExitChoice { Cancel, JNestOnly, All }
 
-    private Window CreateExitDialog(string title, string message, bool showWarning = true, bool centerDescription = false)
+    private bool _exitChoicePending;
+
+    private void RequestExitChoice(bool fromTray)
+    {
+        if (_isClosing || _clientExitInProgress || _allExitInProgress
+            || _exitChoiceApproved || _exitAllCompleted
+            || Dispatcher.HasShutdownStarted || Dispatcher.HasShutdownFinished) return;
+
+        if (_exitChoicePending)
+        {
+            RestoreHostedModalFromUserClick();
+            return;
+        }
+
+        _exitChoicePending = true;
+        _trayExitRequested = fromTray;
+        // ShowDialog pumps messages. Let WPF finish any cancelled Closing
+        // event before showing the dialog or allowing another close.
+        _ = Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(ConfirmExitChoice));
+    }
+
+    private void ConfirmExitChoice()
+    {
+        try
+        {
+            if (_isClosing || _clientExitInProgress || _allExitInProgress
+                || Dispatcher.HasShutdownStarted || Dispatcher.HasShutdownFinished
+                || (IsJNestProtected && !_trayExitRequested)) return;
+
+            if (GetTopmostHostedModal() is not null)
+            {
+                RestoreHostedModalFromUserClick();
+                return;
+            }
+
+            RestoreManagerWindow();
+            var choice = ShowExitChoice();
+            if (choice == ExitChoice.Cancel) return;
+
+            _exitChoiceApproved = true;
+            _exitAllClients = choice == ExitChoice.All;
+            Close();
+        }
+        catch (Exception exception) when (!_isClosing)
+        {
+            DiagnosticLogService.WriteErrorEvent("shutdown-choice", exception);
+            if (!Dispatcher.HasShutdownStarted)
+                ShowTemporaryStatus("退出操作未完成，请重试。");
+        }
+        finally
+        {
+            _exitChoicePending = false;
+            if (!_isClosing && !_allExitInProgress && !_exitAllCompleted)
+            {
+                _exitChoiceApproved = false;
+                _exitAllClients = false;
+                _trayExitRequested = false;
+            }
+        }
+    }
+
+    private Window CreateExitDialog(string title, string message, bool showWarning = true, bool isClientConfirmation = false)
     {
         var dpi = VisualTreeHelper.GetDpi(this);
         var screen = System.Windows.Forms.Screen.FromHandle(new WindowInteropHelper(this).Handle);
@@ -35,7 +97,7 @@ public partial class MainWindow
         var textGroup = new StackPanel
         {
             HorizontalAlignment = HorizontalAlignment.Center,
-            Width = Math.Min(centerDescription ? 300 : 320, Math.Max(1, width - (centerDescription ? 120 : 100))),
+            Width = Math.Min(isClientConfirmation ? 300 : 320, Math.Max(1, width - (isClientConfirmation ? 120 : 100))),
             Margin = new Thickness(0, 8, 0, 7)
         };
         var textScroll = new ScrollViewer
@@ -48,7 +110,7 @@ public partial class MainWindow
         root.Children.Add(textScroll);
         textGroup.Children.Add(new TextBlock
         {
-            Text = lines[0], TextAlignment = TextAlignment.Center,
+            Text = lines[0], TextAlignment = isClientConfirmation ? TextAlignment.Left : TextAlignment.Center,
             TextWrapping = TextWrapping.Wrap,
             FontSize = 15, LineHeight = 23,
             Foreground = new SolidColorBrush(Color.FromRgb(45, 50, 56)),
@@ -58,8 +120,8 @@ public partial class MainWindow
         {
             textGroup.Children.Add(new TextBlock
             {
-                Text = centerDescription ? lines[1].Replace("\n", "") : lines[1],
-                TextAlignment = centerDescription ? TextAlignment.Center : TextAlignment.Left,
+                Text = isClientConfirmation ? lines[1].Replace("\n", "") : lines[1],
+                TextAlignment = TextAlignment.Left,
                 TextWrapping = TextWrapping.Wrap,
                 FontSize = 13.5, LineHeight = 22,
                 Foreground = new SolidColorBrush(Color.FromRgb(45, 50, 56))
@@ -84,7 +146,7 @@ public partial class MainWindow
     {
         var dialog = CreateExitDialog("退出客户端",
             $"确定退出“{name}”吗？\n将结束 {name} 进程并退出登录，\n未保存的内容可能丢失。"
-            + (affected > 1 ? $"\n该进程关联的 {affected} 个账号项都会退出。" : ""), showWarning: false, centerDescription: true);
+            + (affected > 1 ? $"\n该进程关联的 {affected} 个账号项都会退出。" : ""), showWarning: false, isClientConfirmation: true);
         var result = false;
         var stacked = ExitDialogLayout.StackButtons(dialog.Width);
         var buttons = new StackPanel { Orientation = stacked ? Orientation.Vertical : Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center };
@@ -119,6 +181,7 @@ public partial class MainWindow
         // The exit-choice dialog itself is the confirmation; do not open another prompt.
         all.Click += (_, _) => { result = ExitChoice.All; dialog.Close(); };
         buttons.Children.Add(jnest); buttons.Children.Add(all);
+        dialog.Loaded += (_, _) => RestoreHostedModalFromUserClick();
         ShowHostedModalDialog(dialog);
         return result;
     }

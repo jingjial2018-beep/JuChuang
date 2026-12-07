@@ -18,9 +18,9 @@ if (args.Length == 7 && args[0].Equals("--crop", StringComparison.OrdinalIgnoreC
     var result = BadgeDetector.DetectBitmap(crop, ClientKind.WhatsApp, scale);
     var diagnostic = BadgeDetector.DiagnoseBitmap(crop, ClientKind.WhatsApp, scale);
     Console.WriteLine($"crop={crop.Width}x{crop.Height}, dpiScale={scale:F2}");
-    Console.WriteLine($"result=({result.HasAlert},{result.Number},{result.Confidence})");
+    Console.WriteLine($"result={result}");
     Console.WriteLine(diagnostic.Trace);
-    return result.HasAlert && result.Number > 0 ? 0 : 1;
+    return result is { HasAlert: true, Number: > 0 } ? 0 : 1;
 }
 
 var failures = new List<string>();
@@ -68,6 +68,8 @@ var notificationCases = new (string Name, BadgeResult? Previous, BadgeResult Cur
         new BadgeResult(true, 1, BadgeConfidenceLevel.High), false),
     ("new unread after clear notifies", new BadgeResult(false, 0, BadgeConfidenceLevel.NoBadge),
         new BadgeResult(true, 1, BadgeConfidenceLevel.High), true),
+    ("new unread dot still qualifies for the general attention policy",
+        BadgeResult.NoBadge, BadgeResult.Dot, true),
     ("unchanged count does not notify", new BadgeResult(true, 2, BadgeConfidenceLevel.High),
         new BadgeResult(true, 2, BadgeConfidenceLevel.High), false),
     ("higher count notifies", new BadgeResult(true, 2, BadgeConfidenceLevel.High),
@@ -82,6 +84,33 @@ foreach (var sample in notificationCases)
     Console.WriteLine($"Badge policy: {sample.Name}: {(actual == sample.Expected ? "PASS" : "FAIL")}");
 }
 
+var firstUnread = new BadgeResult(true, 1, BadgeConfidenceLevel.High);
+var secondUnread = new BadgeResult(true, 2, BadgeConfidenceLevel.High);
+var countedUnreadCases = new (string Name, int? Baseline,
+    (BadgeResult Observation, bool Toast)[] Steps)[]
+{
+    ("initial unread after an unread dot stays silent", null,
+        [(BadgeResult.Dot, false), (firstUnread, false), (secondUnread, true)]),
+    ("only the count after a confirmed clear may notify", 0,
+        [(BadgeResult.Dot, false), (firstUnread, true), (firstUnread, false)]),
+    ("a dot cannot turn an unchanged count into a new message", 1,
+        [(BadgeResult.Dot, false), (firstUnread, false), (secondUnread, true)]),
+    ("a dot cannot hide a real increase", 1,
+        [(BadgeResult.Dot, false), (secondUnread, true)]),
+    ("a decrease updates the baseline silently", 2,
+        [(firstUnread, false), (secondUnread, true)])
+};
+foreach (var sample in countedUnreadCases)
+{
+    var count = sample.Baseline;
+    var passed = true;
+    foreach (var (observation, toast) in sample.Steps)
+    {
+        passed &= BadgeAttentionPolicy.ObserveCountedUnread(ref count, observation) == toast;
+    }
+    if (!passed) failures.Add(sample.Name);
+    Console.WriteLine($"WeChat toast policy: {sample.Name}: {(passed ? "PASS" : "FAIL")}");
+}
 
 var discoverySamples = new (string Name, string ProcessName, string Title,
     string WindowClass, bool ExpectedMatch, ClientKind ExpectedKind)[]
@@ -147,8 +176,18 @@ var samples = new (string Name, ClientKind Kind, Bitmap Bitmap, double DpiScale,
     ("WeChat 16", ClientKind.WeChat, CreateWeChatSample("16", 42), 1.0, true, 16),
     ("WeChat total 16 vs chat 15 100%", ClientKind.WeChat, CreateWeChatCompetingSample(1.0), 1.0, true, 16),
     ("WeChat total 16 vs chat 15 200%", ClientKind.WeChat, CreateWeChatCompetingSample(2.0), 2.0, true, 16),
+    ("WeChat conversation badge only 100%", ClientKind.WeChat,
+        CreateWeChatCompetingSample(1.0, navigation: false), 1.0, false, 0),
+    ("WeChat conversation badge only 200%", ClientKind.WeChat,
+        CreateWeChatCompetingSample(2.0, navigation: false), 2.0, false, 0),
+    ("WeChat near conversation badge across rail divider", ClientKind.WeChat,
+        CreateWeChatCompetingSample(2.0, navigation: false, splitRail: true, nearConversation: true), 2.0, false, 0),
+    ("WeChat near conversation badge on a flat background", ClientKind.WeChat,
+        CreateWeChatCompetingSample(1.0, navigation: false, nearConversation: true), 1.0, false, 0),
+    ("WeChat total in a tall window, away from list", ClientKind.WeChat,
+        CreateWeChatCompetingSample(1.0, splitRail: true, windowHeight: 1900), 1.0, true, 16),
     ("WeChat 31", ClientKind.WeChat, CreateWeChatSample("31", 42), 1.0, true, 31),
-    ("WeChat none", ClientKind.WeChat, CreateBlank(1130, 762), 1.0, false, 0),
+    ("WeChat none", ClientKind.WeChat, CreateWeChatNavigation(1130, 762, 1.0), 1.0, false, 0),
     ("WhatsApp chats 5", ClientKind.WhatsApp, CreateWhatsAppChatSample("5"), 1.0, true, 5),
     ("WhatsApp calls only", ClientKind.WhatsApp, CreateWhatsAppDistractor(), 1.0, false, 0),
     ("WhatsApp tall chats + calls", ClientKind.WhatsApp, CreateWhatsAppTallSample(), 1.0, true, 1),
@@ -161,19 +200,36 @@ foreach (var sample in samples)
     using (sample.Bitmap)
     {
         var result = BadgeDetector.DetectBitmap(sample.Bitmap, sample.Kind, sample.DpiScale);
-        var passed = result.HasAlert == sample.HasAlert
-                     && (!sample.HasAlert || result.Number == sample.Number)
-                     && (!sample.HasAlert || result.Confidence == BadgeConfidenceLevel.High);
+        var expectedConfidence = sample.HasAlert ? BadgeConfidenceLevel.High : BadgeConfidenceLevel.NoBadge;
+        var passed = result == new BadgeResult(sample.HasAlert, sample.Number, expectedConfidence);
         Console.WriteLine(
             $"{sample.Name}: expected=({sample.HasAlert},{sample.Number}), " +
-            $"actual=({result.HasAlert},{result.Number},{result.Confidence}) => {(passed ? "PASS" : "FAIL")}");
+            $"actual={result} => {(passed ? "PASS" : "FAIL")}");
         if (!passed)
         {
             failures.Add(sample.Name);
-            var diagnostic = BadgeDetector.DiagnoseBitmap(sample.Bitmap, sample.Kind);
+            var diagnostic = BadgeDetector.DiagnoseBitmap(sample.Bitmap, sample.Kind, sample.DpiScale);
             Console.WriteLine(diagnostic.Trace);
         }
     }
+}
+
+foreach (var color in new[] { Color.Black, Color.White, Color.FromArgb(25, 25, 25) })
+{
+    using var bitmap = new Bitmap(1130, 762);
+    using (var graphics = Graphics.FromImage(bitmap)) graphics.Clear(color);
+    var unavailable = BadgeDetector.DetectBitmap(bitmap, ClientKind.WeChat) is null
+        && BadgeDetector.DetectBitmap(bitmap, ClientKind.WhatsApp) is null;
+    Console.WriteLine($"Unrendered navigation {color}: {(unavailable ? "PASS" : "FAIL")}");
+    if (!unavailable) failures.Add($"unrendered navigation {color}");
+}
+
+using (var touchingBadges = CreateWeChatCompetingSample(1.0, splitRail: true, nearConversation: true))
+{
+    var recognized = BadgeDetector.DetectBitmap(touchingBadges, ClientKind.WeChat);
+    var passed = recognized == BadgeResult.Dot;
+    Console.WriteLine($"Connected badges cannot create a numeric count: {(passed ? "PASS" : "FAIL")}");
+    if (!passed) failures.Add("connected badges cannot create a numeric count");
 }
 
 using (var benchmark = CreateWeChatSample("15", 42))
@@ -207,18 +263,35 @@ static Bitmap CreateWeChatSample(string text, int badgeWidth)
 
 // Synthetic version of the reported case: the navigation total remains 16
 // while a nearby chat's badge displays 15. The navigation total must win.
-static Bitmap CreateWeChatCompetingSample(double scale)
+static Bitmap CreateWeChatCompetingSample(double scale, bool navigation = true,
+    bool splitRail = false, int windowHeight = 762, bool nearConversation = false)
 {
-    var bitmap = CreateBlank((int)(1400 * scale), (int)(762 * scale));
+    var bitmap = CreateWeChatNavigation((int)(1400 * scale), (int)(windowHeight * scale), scale, splitRail);
     using var graphics = Graphics.FromImage(bitmap);
+    if (navigation)
+    {
+        DrawBadge(graphics,
+            new Rectangle((int)((splitRail ? 44 : 75) * scale), (int)(197 * scale),
+                (int)(42 * scale), (int)(32 * scale)),
+            Color.FromArgb(250, 81, 81), "16", (float)(15 * scale));
+    }
     DrawBadge(graphics,
-        new Rectangle((int)(75 * scale), (int)(197 * scale),
-            (int)(42 * scale), (int)(32 * scale)),
-        Color.FromArgb(250, 81, 81), "16", (float)(15 * scale));
-    DrawBadge(graphics,
-        new Rectangle((int)(139 * scale), (int)(197 * scale),
+        new Rectangle((int)((nearConversation ? 87 : 139) * scale), (int)(197 * scale),
             (int)(54 * scale), (int)(36 * scale)),
         Color.FromArgb(250, 81, 81), "15", (float)(16 * scale));
+    return bitmap;
+}
+
+static Bitmap CreateWeChatNavigation(int width, int height, double scale, bool splitRail = false)
+{
+    var bitmap = CreateBlank(width, height);
+    using var graphics = Graphics.FromImage(bitmap);
+    if (splitRail)
+    {
+        using var rail = new SolidBrush(Color.FromArgb(223, 223, 223));
+        graphics.FillRectangle(rail, 0, 0, (int)(62 * scale), height);
+    }
+    DrawChatButton(graphics, (int)(20 * scale), (int)(142 * scale), scale);
     return bitmap;
 }
 

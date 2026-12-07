@@ -8,8 +8,6 @@ namespace JuChuang;
 public partial class MainWindow
 {
     private readonly JNestLockState _lockState = new();
-    private ClientWindowEntry? _pendingLockedToastAccount;
-    private long? _pendingLockedToastProcessStart;
     private int _lockFailedAttempts;
     private DateTime _lockRetryAfterUtc;
     private bool IsJNestProtected => _lockState.IsProtected;
@@ -221,17 +219,7 @@ public partial class MainWindow
             // The menu is available while scanning. A later lock owns its own state
             // and UI; an older restore must not clear or overwrite either of them.
             if (generation != _lockGeneration || IsJNestProtected) return;
-            if (_pendingLockedToastAccount is { } requested
-                && Entries.Contains(requested)
-                && requested.ProcessStartUtcTicks is { } expected
-                && expected == _pendingLockedToastProcessStart
-                && TryGetProcessStartUtcTicks(requested.ProcessId) == expected)
-            {
-                SelectedEntry = requested;
-                AccountsList.SelectedItem = requested;
-            }
-            _pendingLockedToastAccount = null;
-            _pendingLockedToastProcessStart = null;
+            TryApplyPendingToastActivation();
             ShowSelectedEntry();
             // Only clear this session's lock after restoration is complete.
             JNestLockPersistence.SaveUnlocked();
@@ -250,15 +238,4 @@ public partial class MainWindow
         }
     }
 
-    private void RememberLockedToastAccount(ClientWindowEntry? account)
-    {
-        if (account is null || account.ProcessStartUtcTicks is not { } start)
-        {
-            _pendingLockedToastAccount = null;
-            _pendingLockedToastProcessStart = null;
-            return;
-        }
-        _pendingLockedToastAccount = account;
-        _pendingLockedToastProcessStart = start;
-    }
 }
