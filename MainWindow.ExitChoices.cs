@@ -3,6 +3,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Interop;
+using System.Windows.Threading;
 using JuChuang.Models;
 using JuChuang.Services;
 
@@ -11,6 +12,67 @@ namespace JuChuang;
 public partial class MainWindow
 {
     private enum ExitChoice { Cancel, JNestOnly, All }
+
+    private bool _exitChoicePending;
+
+    private void RequestExitChoice(bool fromTray)
+    {
+        if (_isClosing || _clientExitInProgress || _allExitInProgress
+            || _exitChoiceApproved || _exitAllCompleted
+            || Dispatcher.HasShutdownStarted || Dispatcher.HasShutdownFinished) return;
+
+        if (_exitChoicePending)
+        {
+            RestoreHostedModalFromUserClick();
+            return;
+        }
+
+        _exitChoicePending = true;
+        _trayExitRequested = fromTray;
+        // ShowDialog pumps messages. Let WPF finish any cancelled Closing
+        // event before showing the dialog or allowing another close.
+        _ = Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(ConfirmExitChoice));
+    }
+
+    private void ConfirmExitChoice()
+    {
+        try
+        {
+            if (_isClosing || _clientExitInProgress || _allExitInProgress
+                || Dispatcher.HasShutdownStarted || Dispatcher.HasShutdownFinished
+                || (IsJNestProtected && !_trayExitRequested)) return;
+
+            if (GetTopmostHostedModal() is not null)
+            {
+                RestoreHostedModalFromUserClick();
+                return;
+            }
+
+            RestoreManagerWindow();
+            var choice = ShowExitChoice();
+            if (choice == ExitChoice.Cancel) return;
+
+            _exitChoiceApproved = true;
+            _exitAllClients = choice == ExitChoice.All;
+            Close();
+        }
+        catch (Exception exception) when (!_isClosing)
+        {
+            DiagnosticLogService.WriteErrorEvent("shutdown-choice", exception);
+            if (!Dispatcher.HasShutdownStarted)
+                ShowTemporaryStatus("退出操作未完成，请重试。");
+        }
+        finally
+        {
+            _exitChoicePending = false;
+            if (!_isClosing && !_allExitInProgress && !_exitAllCompleted)
+            {
+                _exitChoiceApproved = false;
+                _exitAllClients = false;
+                _trayExitRequested = false;
+            }
+        }
+    }
 
     private Window CreateExitDialog(string title, string message, bool showWarning = true, bool centerDescription = false)
     {
@@ -119,6 +181,7 @@ public partial class MainWindow
         // The exit-choice dialog itself is the confirmation; do not open another prompt.
         all.Click += (_, _) => { result = ExitChoice.All; dialog.Close(); };
         buttons.Children.Add(jnest); buttons.Children.Add(all);
+        dialog.Loaded += (_, _) => RestoreHostedModalFromUserClick();
         ShowHostedModalDialog(dialog);
         return result;
     }

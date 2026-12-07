@@ -57,6 +57,7 @@ internal static class Program
                 await Run("Password dialog collapses empty error space", PasswordDialogSpacing);
                 await Run("Unlock arrow shares the password field and supports keyboard submission", UnlockFieldLayout);
                 await Run("Detached account removal leaves its process running", DetachedAccountRemoval);
+                await Run("Repeated exit requests show one dialog and cancelling leaves JNest open", ExitChoiceLifecycle);
                 await Run("Exit-all queues JNest close after the original Closing event", ExitAllDeferredClose);
                 await Run("Main-window save failures never report success and settings retry persists pending changes", MainWindowSettingsFailure);
                 await Run("Guarded runner isolates asynchronous event failures", CoverageHarness.GuardedRunnerIsolation);
@@ -926,6 +927,94 @@ internal static class Program
             new XAttribute(XNamespace.Xmlns + "x", "http://schemas.microsoft.com/winfx/2006/xaml"),
             document.Root!.Element(ns + "Application.Resources")!.Nodes());
         app.Resources = (ResourceDictionary)System.Windows.Markup.XamlReader.Parse(resources.ToString());
+    }
+
+    private static async Task ExitChoiceLifecycle()
+    {
+        EnsureResources();
+        var type = typeof(App).Assembly.GetType("JuChuang.MainWindow")!;
+        foreach (var fromTray in new[] { true, false })
+        {
+            var window = (Window)Activator.CreateInstance(type)!;
+            window.Loaded -= (RoutedEventHandler)Delegate.CreateDelegate(typeof(RoutedEventHandler), window,
+                type.GetMethod("Window_Loaded", BindingFlags.Instance | BindingFlags.NonPublic)!);
+            window.SourceInitialized -= (EventHandler)Delegate.CreateDelegate(typeof(EventHandler), window,
+                type.GetMethod("Window_SourceInitialized", BindingFlags.Instance | BindingFlags.NonPublic)!);
+            window.WindowStartupLocation = WindowStartupLocation.Manual;
+            window.Left = -32000;
+            window.Top = -32000;
+            window.ShowActivated = false;
+
+            var closingCount = 0;
+            var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            window.Closing += (_, _) => closingCount++;
+            window.Closed += (_, _) => closed.SetResult();
+            try
+            {
+                window.Show();
+                if (fromTray)
+                {
+                    window.WindowState = WindowState.Minimized;
+                    Call(window, "HideToTray");
+                    Call(window, "ExitFromTray");
+                    Call(window, "ExitFromTray");
+                }
+                else
+                {
+                    window.Close();
+                }
+
+                var expectedClosingCount = fromTray ? 0 : 1;
+                Assert(closingCount == expectedClosingCount && !closed.Task.IsCompleted,
+                    "exit request started closing before confirmation");
+                await window.Dispatcher.InvokeAsync(() =>
+                {
+                    var dialog = (Window?)Call(window, "GetTopmostHostedModal");
+                    try
+                    {
+                        Assert(dialog is { IsVisible: true } && window.IsVisible && window.ShowInTaskbar
+                            && window.WindowState != WindowState.Minimized, "exit dialog or its owner was not restored");
+                        Call(window, "ExitFromTray");
+                        Assert(ReferenceEquals(dialog, Call(window, "GetTopmostHostedModal"))
+                            && window.OwnedWindows.OfType<Window>().Count(item => item.IsVisible) == 1
+                            && closingCount == expectedClosingCount, "another exit request opened a second dialog or closed the owner");
+                    }
+                    finally
+                    {
+                        dialog?.Close();
+                    }
+                }, DispatcherPriority.Background).Task;
+
+                Assert(window.IsVisible && !closed.Task.IsCompleted
+                    && closingCount == expectedClosingCount && !(bool)Field(window, "_exitChoicePending")!,
+                    "dismissing the exit dialog did not cancel the request");
+
+                Call(window, "ExitFromTray");
+                await window.Dispatcher.InvokeAsync(() =>
+                {
+                    var dialog = (Window?)Call(window, "GetTopmostHostedModal");
+                    try
+                    {
+                        Assert(dialog is { IsVisible: true }, "a cancelled exit left the dialog blocked");
+                        var buttons = ((DockPanel)dialog!.Content).Children.OfType<StackPanel>().Single();
+                        var label = fromTray ? "仅退出 JNest" : "全部退出";
+                        var button = buttons.Children.OfType<Button>().Single(item => Equals(item.Content, label));
+                        button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    }
+                    finally
+                    {
+                        if (dialog?.IsVisible == true) dialog.Close();
+                    }
+                }, DispatcherPriority.Background).Task;
+                await closed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                Assert(closingCount == expectedClosingCount + (fromTray ? 1 : 2),
+                    "the approved exit did not follow the expected close sequence");
+            }
+            finally
+            {
+                if (!closed.Task.IsCompleted) CloseWithoutPrompt(window);
+            }
+        }
     }
 
     private static async Task ExitAllDeferredClose()

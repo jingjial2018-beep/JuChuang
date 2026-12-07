@@ -182,34 +182,30 @@ public partial class MainWindow
 
     private void ExitFromTray()
     {
-        if (_isClosing || _allExitInProgress || _clientExitInProgress) return;
         if (_trayMenu is not null) _trayMenu.IsOpen = false;
         DiagnosticLogService.WriteActivityEvent($"tray-exit-requested locked={IsJNestProtected}");
-        try
-        {
-            // Restore before Closing begins, never while a WPF window is closing.
-            if (IsJNestProtected) RestoreFromTray();
-            _trayExitRequested = true;
-            Close();
-        }
-        catch (Exception exception)
-        {
-            DiagnosticLogService.WriteErrorEvent("tray-exit", exception);
-            throw;
-        }
-        finally
-        {
-            // Closing can be cancelled by the exit-choice dialog. Keep this
-            // flag during an asynchronous "exit all" until the final Close.
-            if (!_isClosing && !_allExitInProgress)
-                _trayExitRequested = false;
-        }
+        RequestExitChoice(fromTray: true);
     }
 
     private void RestoreFromTray()
     {
-        if (_isClosing || _trayExitRequested
+        if (_isClosing || _trayExitRequested || _exitChoicePending
             || Dispatcher.HasShutdownStarted || Dispatcher.HasShutdownFinished) return;
+        RestoreManagerWindow();
+        if (IsJNestProtected) return;
+
+        _ = Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.ContextIdle,
+            new Action(() =>
+            {
+                if (_isClosing || _trayExitRequested || _exitChoicePending || Dispatcher.HasShutdownStarted
+                    || Dispatcher.HasShutdownFinished || !WindowHost.IsReady) return;
+                WindowHost.UpdateOverlayBounds();
+                WindowHost.ActivateCurrentWindow();
+            }));
+    }
+
+    private void RestoreManagerWindow()
+    {
         if (_trayMenu is not null) _trayMenu.IsOpen = false;
         ShowInTaskbar = true;
         Show();
@@ -218,20 +214,7 @@ public partial class MainWindow
         WindowHost.HandleOwnerWindowStateChanged(false);
         UpdateLocalClock();
         _clockTimer.Start();
-        if (IsJNestProtected)
-        {
-            Activate();
-            LockPasswordInput.Focus();
-            return;
-        }
         Activate();
-        _ = Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.ContextIdle,
-            new Action(() =>
-            {
-                if (_isClosing || _trayExitRequested || Dispatcher.HasShutdownStarted
-                    || Dispatcher.HasShutdownFinished || !WindowHost.IsReady) return;
-                WindowHost.UpdateOverlayBounds();
-                WindowHost.ActivateCurrentWindow();
-            }));
+        if (IsJNestProtected) LockPasswordInput.Focus();
     }
 }

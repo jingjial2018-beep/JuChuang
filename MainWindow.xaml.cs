@@ -342,7 +342,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         {
             WindowHost.UpdateOverlayBounds();
             if (_windowsUnlockRecoveryPending) QueueWindowsSessionUnlockRecovery();
-            if (!_isTitleBarInteraction) WindowHost.ActivateCurrentWindow();
+            if (!_isTitleBarInteraction && !_exitChoicePending) WindowHost.ActivateCurrentWindow();
         }));
     }
 
@@ -447,23 +447,9 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         if (ExitClosePolicy.ShouldPromptForChoice(_exitAllCompleted, _exitChoiceApproved,
                 WindowHost is not null && _scanTimer is not null))
         {
-            ExitChoice choice;
-            try { choice = ShowExitChoice(); }
-            catch (Exception exception)
-            {
-                DiagnosticLogService.WriteErrorEvent("shutdown-choice", exception);
-                e.Cancel = true;
-                _trayExitRequested = false;
-                return;
-            }
-            if (choice == ExitChoice.Cancel)
-            {
-                e.Cancel = true;
-                _trayExitRequested = false;
-                return;
-            }
-            _exitAllClients = choice == ExitChoice.All;
-            _exitChoiceApproved = true;
+            e.Cancel = true;
+            RequestExitChoice(fromTray: false);
+            return;
         }
 
         if (ExitClosePolicy.ShouldBeginExitAll(_exitAllCompleted, _exitAllClients))
