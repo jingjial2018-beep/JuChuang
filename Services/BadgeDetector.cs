@@ -222,8 +222,10 @@ internal sealed class BadgeDetector
         var digitMask = ExtractDigitMask(pixels, width, height, stride, badge, kind);
         var segments = FindCharacterSegments(digitMask, badge.Width, badge.Height);
         trace?.Invoke($"segments={string.Join(';', segments)}");
-        if (segments.Count == 0)
+        if (segments.Count == 0 || (kind == ClientKind.WeChat && segments.Count > 3))
         {
+            // The largest WeChat badge is 99+. Extra segments can be two
+            // connected badges, and truncating them can invent a higher count.
             return BadgeResult.Dot;
         }
 

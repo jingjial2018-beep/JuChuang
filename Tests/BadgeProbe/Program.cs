@@ -181,7 +181,7 @@ var samples = new (string Name, ClientKind Kind, Bitmap Bitmap, double DpiScale,
     ("WeChat conversation badge only 200%", ClientKind.WeChat,
         CreateWeChatCompetingSample(2.0, navigation: false), 2.0, false, 0),
     ("WeChat near conversation badge across rail divider", ClientKind.WeChat,
-        CreateWeChatCompetingSample(2.0, navigation: false, splitRail: true), 2.0, false, 0),
+        CreateWeChatCompetingSample(2.0, navigation: false, splitRail: true, nearConversation: true), 2.0, false, 0),
     ("WeChat near conversation badge on a flat background", ClientKind.WeChat,
         CreateWeChatCompetingSample(1.0, navigation: false, nearConversation: true), 1.0, false, 0),
     ("WeChat total in a tall window, away from list", ClientKind.WeChat,
@@ -222,6 +222,14 @@ foreach (var color in new[] { Color.Black, Color.White, Color.FromArgb(25, 25, 2
         && BadgeDetector.DetectBitmap(bitmap, ClientKind.WhatsApp) is null;
     Console.WriteLine($"Unrendered navigation {color}: {(unavailable ? "PASS" : "FAIL")}");
     if (!unavailable) failures.Add($"unrendered navigation {color}");
+}
+
+using (var touchingBadges = CreateWeChatCompetingSample(1.0, splitRail: true, nearConversation: true))
+{
+    var recognized = BadgeDetector.DetectBitmap(touchingBadges, ClientKind.WeChat);
+    var passed = recognized == BadgeResult.Dot;
+    Console.WriteLine($"Connected badges cannot create a numeric count: {(passed ? "PASS" : "FAIL")}");
+    if (!passed) failures.Add("connected badges cannot create a numeric count");
 }
 
 using (var benchmark = CreateWeChatSample("15", 42))
@@ -268,7 +276,7 @@ static Bitmap CreateWeChatCompetingSample(double scale, bool navigation = true,
             Color.FromArgb(250, 81, 81), "16", (float)(15 * scale));
     }
     DrawBadge(graphics,
-        new Rectangle((int)((splitRail || nearConversation ? 87 : 139) * scale), (int)(197 * scale),
+        new Rectangle((int)((nearConversation ? 87 : 139) * scale), (int)(197 * scale),
             (int)(54 * scale), (int)(36 * scale)),
         Color.FromArgb(250, 81, 81), "15", (float)(16 * scale));
     return bitmap;
