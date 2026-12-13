@@ -163,9 +163,20 @@ public sealed class ExternalWindowHost : HwndHost
     public void SetCenterInHost(IntPtr handle, bool centerInHost)
     {
         if (!_hostedWindows.TryGetValue(handle, out var state) || state.CenterInHost == centerInHost) return;
-        _hostedWindows[handle] = state with { CenterInHost = centerInHost };
+        var updatedInsets = state.Insets;
         if (NativeMethods.IsWindow(handle))
+        {
             NativeMethods.ApplyHostedVisualChrome(handle, suppressShadow: !centerInHost);
+            NativeMethods.SetWindowPos(handle, IntPtr.Zero, 0, 0, 0, 0,
+                NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE
+                | NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_NOZORDER | NativeMethods.SWP_FRAMECHANGED);
+            if (!centerInHost && NativeMethods.GetWindowRect(handle, out var currentRect)
+                && currentRect.Width > 0 && currentRect.Height > 0)
+            {
+                updatedInsets = CalculateHostInsets(handle, currentRect);
+            }
+        }
+        _hostedWindows[handle] = state with { CenterInHost = centerInHost, Insets = updatedInsets };
         if (_currentHandle == handle) ResizeCurrentWindow();
     }
 
@@ -235,35 +246,21 @@ public sealed class ExternalWindowHost : HwndHost
                 ? NativeMethods.SW_SHOWNOACTIVATE : NativeMethods.SW_SHOWNA;
             NativeMethods.ShowWindow(handle, makeActive ? NativeMethods.SW_RESTORE : backgroundShowCommand);
 
-            var insetReferenceRect = originalRect;
-            if (wasMinimized && NativeMethods.GetWindowRect(handle, out var restoredRect)
-                && restoredRect.Width > 0 && restoredRect.Height > 0)
-            {
-                insetReferenceRect = restoredRect;
-            }
-
-            var state = new HostedWindowState(
-                originalOwner,
-                originalStyle,
-                originalExStyle,
-                originalRect,
-                CalculateHostInsets(handle, insetReferenceRect),
-                nativeChrome,
-                disableMaximize,
-                centerInHost);
-
             NativeMethods.SetWindowLongPtr(
                 handle,
                 NativeMethods.GWL_STYLE,
-                CreateOverlayStyle(state.Style, isVisible: true, disableMaximize: state.DisableMaximize));
+                CreateOverlayStyle(originalStyle, isVisible: true, disableMaximize: disableMaximize));
             NativeMethods.SetWindowLongPtr(
                 handle,
                 NativeMethods.GWL_EXSTYLE,
-                CreateOverlayExtendedStyle(state.ExtendedStyle));
+                CreateOverlayExtendedStyle(originalExStyle));
             if (makeActive && ownerRoot != IntPtr.Zero)
             {
                 NativeMethods.SetWindowLongPtr(handle, NativeMethods.GWLP_HWNDPARENT, ownerRoot);
             }
+            // 托管期间关闭 Windows 11 顶层窗口的 DWM 阴影、圆角与 1px 外框，消除悬浮感；
+            // 弹出/退出时 DetachWindow 会通过 ApplyNativeChromeState 还原原生外观。
+            NativeMethods.ApplyHostedVisualChrome(handle, suppressShadow: !centerInHost);
             var attachZOrderFlags = WindowActivityPolicy.ShouldPromoteHostedWindow(
                 IsZOrderSuppressed,
                 NativeMethods.GetForegroundWindow(),
@@ -280,9 +277,20 @@ public sealed class ExternalWindowHost : HwndHost
                 0,
                 NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE
                 | NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_FRAMECHANGED | attachZOrderFlags);
-            // 托管期间关闭 Windows 11 顶层窗口的 DWM 阴影、圆角与 1px 外框，消除悬浮感；
-            // 弹出/退出时 DetachWindow 会通过 ApplyNativeChromeState 还原原生外观。
-            NativeMethods.ApplyHostedVisualChrome(handle, suppressShadow: !state.CenterInHost);
+            // 在 SWP_FRAMECHANGED 与 ApplyHostedVisualChrome 生效后再测量边框厚度，
+            // 这样 DWMNCRP_DISABLED 触发的经典非客户区边框（左/右/底）会被准确算入 Insets 并裁掉。
+            var insetReferenceRect = NativeMethods.GetWindowRect(handle, out var currentRect)
+                && currentRect.Width > 0 && currentRect.Height > 0
+                ? currentRect : originalRect;
+            var state = new HostedWindowState(
+                originalOwner,
+                originalStyle,
+                originalExStyle,
+                originalRect,
+                CalculateHostInsets(handle, insetReferenceRect),
+                nativeChrome,
+                disableMaximize,
+                centerInHost);
             // 保留客户端完整原生样式：不清除标题栏/边框/圆角，仅在接入时清掉
             // 可能残留的旧裁剪区域，后续由 ApplyClipRegion 重新设定直角裁剪。
             NativeMethods.SetWindowRgn(handle, IntPtr.Zero, true);
@@ -1297,18 +1305,49 @@ public sealed class ExternalWindowHost : HwndHost
         return NativeMethods.GetWindowRect(handle, out var rect) && rect.Left <= -32000 && rect.Top <= -32000;
     }
 
-    // 计算顶层窗口四周不可见的 DWM 缩放边框宽度（Extended Frame Bounds 与窗口矩形之差）。
-    // 按窗口实际 DPI 动态放宽上限，适配 200%-300% 高分屏边框厚度。
-    private static HostInsets CalculateHostInsets(IntPtr handle, NativeMethods.RECT originalRect)
+    // 计算顶层窗口四周不可见或经典非客户区边框厚度，同时结合 DWM Extended Frame Bounds
+    // 与 GetClientRect/ClientToScreen，确保 DWMNCRP_DISABLED 下的经典灰框也被完整裁掉。
+    // 顶部仅裁细边框（<= 10 DIP），避免误裁真实 Win32 标题栏。
+    private static HostInsets CalculateHostInsets(IntPtr handle, NativeMethods.RECT windowRect)
     {
-        if (!NativeMethods.TryGetExtendedFrameBounds(handle, out var frame)) return new HostInsets(0, 0, 0, 0);
         var dpi = NativeMethods.GetDpiForWindow(handle);
-        var maxInset = Math.Max(20, (int)Math.Ceiling(20.0 * (dpi > 0 ? dpi : 96u) / 96.0));
-        return new HostInsets(
-            Math.Clamp(frame.Left - originalRect.Left, 0, maxInset),
-            Math.Clamp(frame.Top - originalRect.Top, 0, maxInset),
-            Math.Clamp(originalRect.Right - frame.Right, 0, maxInset),
-            Math.Clamp(originalRect.Bottom - frame.Bottom, 0, maxInset));
+        var scale = dpi > 0 ? dpi / 96.0 : 1.0;
+        var maxSideInset = Math.Max(20, (int)Math.Ceiling(20.0 * scale));
+        var maxTopInset = Math.Max(10, (int)Math.Ceiling(10.0 * scale));
+
+        int left = 0, top = 0, right = 0, bottom = 0;
+        if (NativeMethods.TryGetExtendedFrameBounds(handle, out var frame))
+        {
+            left = Math.Clamp(frame.Left - windowRect.Left, 0, maxSideInset);
+            top = Math.Clamp(frame.Top - windowRect.Top, 0, maxTopInset);
+            right = Math.Clamp(windowRect.Right - frame.Right, 0, maxSideInset);
+            bottom = Math.Clamp(windowRect.Bottom - frame.Bottom, 0, maxSideInset);
+        }
+
+        if (NativeMethods.GetClientRect(handle, out var clientRect)
+            && clientRect.Width > 0 && clientRect.Height > 0)
+        {
+            var clientOrigin = new NativeMethods.POINT();
+            if (NativeMethods.ClientToScreen(handle, ref clientOrigin))
+            {
+                var clientLeft = clientOrigin.X - windowRect.Left;
+                var clientTop = clientOrigin.Y - windowRect.Top;
+                var clientRight = windowRect.Right - (clientOrigin.X + clientRect.Width);
+                var clientBottom = windowRect.Bottom - (clientOrigin.Y + clientRect.Height);
+
+                if (clientLeft is > 0 and <= 64)
+                    left = Math.Max(left, Math.Min(clientLeft, maxSideInset));
+                if (clientRight is > 0 and <= 64)
+                    right = Math.Max(right, Math.Min(clientRight, maxSideInset));
+                if (clientBottom is > 0 and <= 64)
+                    bottom = Math.Max(bottom, Math.Min(clientBottom, maxSideInset));
+                // 仅当顶部非客户区属于细边框（而非标准 30+ DIP 原生标题栏）时纳入裁剪。
+                if (clientTop > 0 && clientTop <= maxTopInset)
+                    top = Math.Max(top, clientTop);
+            }
+        }
+
+        return new HostInsets(left, top, right, bottom);
     }
 
     private readonly record struct HostInsets(int Left, int Top, int Right, int Bottom);
