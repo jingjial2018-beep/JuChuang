@@ -129,17 +129,25 @@ internal sealed class BadgeDetector
         try
         {
             // PrintWindow renders the full client, but recognition needs only the
-            // left navigation strip. Avoid copying the chat area on every scan.
+            // left navigation strip. Rent from ArrayPool to avoid repeated LOH allocations.
             var region = GetSearchRegion(bitmap.Width, bitmap.Height, kind, dpiScale);
             var copiedStride = checked((region.Right + 1) * 4);
-            var pixels = new byte[checked(copiedStride * bitmap.Height)];
-            for (var y = 0; y < bitmap.Height; y++)
+            var totalBytes = checked(copiedStride * bitmap.Height);
+            var pixels = System.Buffers.ArrayPool<byte>.Shared.Rent(totalBytes);
+            try
             {
-                Marshal.Copy(IntPtr.Add(data.Scan0, y * data.Stride),
-                    pixels, y * copiedStride, copiedStride);
+                for (var y = 0; y < bitmap.Height; y++)
+                {
+                    Marshal.Copy(IntPtr.Add(data.Scan0, y * data.Stride),
+                        pixels, y * copiedStride, copiedStride);
+                }
+                return DetectPixels(pixels, bitmap.Width, bitmap.Height,
+                    copiedStride, kind, dpiScale, trace);
             }
-            return DetectPixels(pixels, bitmap.Width, bitmap.Height,
-                copiedStride, kind, dpiScale, trace);
+            finally
+            {
+                System.Buffers.ArrayPool<byte>.Shared.Return(pixels);
+            }
         }
         finally
         {
@@ -157,19 +165,24 @@ internal sealed class BadgeDetector
         var bitmap = new Bitmap(width, height, PixelFormat.Format32bppArgb);
         try
         {
-            using var graphics = Graphics.FromImage(bitmap);
-            var hdc = graphics.GetHdc();
-            try
+            bool captured;
+            using (var graphics = Graphics.FromImage(bitmap))
             {
-                if (!NativeMethods.PrintWindow(hwnd, hdc, NativeMethods.PW_RENDERFULLCONTENT))
+                var hdc = graphics.GetHdc();
+                try
                 {
-                    bitmap.Dispose();
-                    return null;
+                    captured = NativeMethods.PrintWindow(hwnd, hdc, NativeMethods.PW_RENDERFULLCONTENT);
+                }
+                finally
+                {
+                    graphics.ReleaseHdc(hdc);
                 }
             }
-            finally
+
+            if (!captured)
             {
-                graphics.ReleaseHdc(hdc);
+                bitmap.Dispose();
+                return null;
             }
 
             return bitmap;
@@ -876,15 +889,37 @@ internal sealed class BadgeDetector
             graphics.DrawString(character.ToString(), font, brush, new PointF(3, 0), format);
         }
 
-        var left = bitmap.Width;
-        var top = bitmap.Height;
+        var bitmapWidth = bitmap.Width;
+        var bitmapHeight = bitmap.Height;
+        var rawPixels = new byte[bitmapWidth * bitmapHeight * 4];
+        var locked = bitmap.LockBits(
+            new Rectangle(0, 0, bitmapWidth, bitmapHeight),
+            ImageLockMode.ReadOnly,
+            PixelFormat.Format32bppArgb);
+        try
+        {
+            var rowBytes = bitmapWidth * 4;
+            for (var y = 0; y < bitmapHeight; y++)
+            {
+                Marshal.Copy(IntPtr.Add(locked.Scan0, y * locked.Stride), rawPixels, y * rowBytes, rowBytes);
+            }
+        }
+        finally
+        {
+            bitmap.UnlockBits(locked);
+        }
+
+        var left = bitmapWidth;
+        var top = bitmapHeight;
         var right = -1;
         var bottom = -1;
-        for (var y = 0; y < bitmap.Height; y++)
+        for (var y = 0; y < bitmapHeight; y++)
         {
-            for (var x = 0; x < bitmap.Width; x++)
+            var rowOffset = y * bitmapWidth * 4;
+            for (var x = 0; x < bitmapWidth; x++)
             {
-                if (bitmap.GetPixel(x, y).R < 100)
+                // Format32bppArgb stores bytes in B, G, R, A order on little-endian Windows.
+                if (rawPixels[rowOffset + x * 4 + 2] < 100)
                 {
                     continue;
                 }
@@ -906,9 +941,10 @@ internal sealed class BadgeDetector
         var source = new bool[sourceWidth * sourceHeight];
         for (var y = 0; y < sourceHeight; y++)
         {
+            var rowOffset = (top + y) * bitmapWidth * 4;
             for (var x = 0; x < sourceWidth; x++)
             {
-                source[y * sourceWidth + x] = bitmap.GetPixel(left + x, top + y).R >= 100;
+                source[y * sourceWidth + x] = rawPixels[rowOffset + (left + x) * 4 + 2] >= 100;
             }
         }
 

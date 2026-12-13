@@ -229,9 +229,15 @@ public partial class MainWindow
 
     private void ScheduleBadgeConfirmation(ClientWindowEntry entry, BadgeStableState state, DateTime now)
     {
-        if (_badgePollTimer is null || now < state.NextQuickCheckUtc || !_pendingBadgeRechecks.Add(entry)) return;
-        // A continually changing badge should not create a rapid capture loop.
-        state.NextQuickCheckUtc = now.AddSeconds(2);
+        if (_badgePollTimer is null || !_pendingBadgeRechecks.Add(entry)) return;
+        // Respect the 2-second rate limit without dropping pending confirmations.
+        var delay = BadgeConfirmationDelay;
+        if (now < state.NextQuickCheckUtc)
+        {
+            var waitUntilAllowed = state.NextQuickCheckUtc - now;
+            if (waitUntilAllowed > delay) delay = waitUntilAllowed;
+        }
+        state.NextQuickCheckUtc = now + delay + TimeSpan.FromSeconds(2);
         var handle = entry.Handle;
         var processId = entry.ProcessId;
         var generation = entry.AccountGeneration;
@@ -240,7 +246,7 @@ public partial class MainWindow
         {
             try
             {
-                await Task.Delay(BadgeConfirmationDelay);
+                await Task.Delay(delay);
                 if (_isClosing || !Entries.Contains(entry) || !entry.IsAttached
                     || entry.Handle != handle || entry.ProcessId != processId
                     || entry.AccountGeneration != generation

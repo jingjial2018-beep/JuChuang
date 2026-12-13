@@ -24,8 +24,7 @@ public static class ClientWindowDiscovery
     private static readonly string[] WeChatProcessHints = ["wechat", "weixin"];
     private static readonly ConcurrentDictionary<int, VersionCacheEntry> VersionCache = [];
 
-    // 进程名缓存只保留很短时间。Windows 会复用 PID，如果永久按 PID 缓存，
-    // 一个已经退出的 Chrome/微信 PID 被新进程复用后可能造成误识别。
+    // 进程名缓存同时校验 (PID, ProcessStartUtcTicks)，彻底消除 Windows PID 复用误判。
     private static readonly ConcurrentDictionary<int, ProcessNameCacheEntry> ProcessNameCache = [];
     private static readonly TimeSpan ProcessNameCacheLifetime = TimeSpan.FromSeconds(10);
     private const int MaximumProcessNameCacheEntries = 256;
@@ -74,11 +73,9 @@ public static class ClientWindowDiscovery
                 // before its title text is populated. Resolve the process first so a blank
                 // title does not make an otherwise valid WhatsApp main window invisible to
                 // the startup scan. WeChat keeps the stricter title requirement below.
-                var processName = TryGetProcessName(processId);
+                var (processName, processStartUtcTicks) = TryGetProcessIdentity(processId);
                 var title = ReadWindowTitle(handle);
-                var processLooksLikeWhatsApp = processName.Contains(
-                    "whatsapp",
-                    StringComparison.OrdinalIgnoreCase);
+                var processLooksLikeWhatsApp = IsWhatsAppProcessName(processName);
                 if (string.IsNullOrWhiteSpace(title) && !processLooksLikeWhatsApp)
                 {
                     return true;
@@ -94,7 +91,7 @@ public static class ClientWindowDiscovery
                 var isManagedWindow = owner != IntPtr.Zero && owner == managerOwner
                     && managedWindows is not null && managedWindows.TryGetValue(handle, out identity)
                     && identity.ProcessId == processId
-                    && TryReadProcessStartUtcTicks(processId) == identity.ProcessStartUtcTicks;
+                    && processStartUtcTicks == identity.ProcessStartUtcTicks;
                 if (owner != IntPtr.Zero && !isManagedWindow)
                 {
                     return true;
@@ -141,7 +138,7 @@ public static class ClientWindowDiscovery
                     role,
                     (long)rect.Width * rect.Height,
                     TryReadClientVersion(processId, kind),
-                    TryReadProcessStartUtcTicks(processId)));
+                    processStartUtcTicks));
             }
             catch
             {
@@ -205,11 +202,9 @@ public static class ClientWindowDiscovery
             return true;
         }
 
-        // 只认进程名，不认窗口标题：真实 WhatsApp 客户端（WhatsApp.Root.exe / 旧版
-        // WhatsApp.exe）进程名必含 "whatsapp"；若再按标题匹配，Chrome 打开的网页标题
-        // 只要含 "whatsapp"（例如本项目仓库名"…与 WhatsApp 多窗口管理器"）就会被误判为
-        // WhatsApp 客户端，随后被 AttachWindow 移到屏幕左上角、无法点击。
-        if (normalizedProcess.Contains("whatsapp"))
+        // 仅匹配已知 WhatsApp 桌面端进程名（WhatsApp.exe / WhatsApp.Root.exe / WhatsApp.Native.exe），
+        // 避免任意含 whatsapp 字样的第三方工具或 PID 复用被误识别。
+        if (IsWhatsAppProcessName(normalizedProcess))
         {
             kind = ClientKind.WhatsApp;
             return true;
@@ -303,43 +298,103 @@ public static class ClientWindowDiscovery
         return auxiliaryTitleHints.Any(normalizedTitle.Contains);
     }
 
+    private static bool IsWhatsAppProcessName(string processName)
+    {
+        if (string.IsNullOrWhiteSpace(processName)) return false;
+        var normalized = processName.Trim().ToLowerInvariant();
+        return normalized is "whatsapp" or "whatsapp.root" or "whatsapp.native"
+            || normalized.StartsWith("whatsapp.", StringComparison.Ordinal);
+    }
+
     internal static bool IsPotentialClientProcess(int processId)
     {
-        var processName = TryGetProcessName(processId);
+        var (processName, _) = TryGetProcessIdentity(processId);
         if (string.IsNullOrWhiteSpace(processName))
         {
             return false;
         }
 
         var normalized = processName.ToLowerInvariant();
-        return normalized.Contains("whatsapp")
+        return IsWhatsAppProcessName(normalized)
                || WeChatProcessHints.Any(normalized.Contains)
                || normalized.Contains("hostselftestclient")
                || normalized.Contains("windowlocktestclientv023");
     }
 
-    private static string TryGetProcessName(int processId)
+    private static (string Name, long? StartUtcTicks) TryGetProcessIdentity(int processId)
     {
         var now = DateTime.UtcNow;
-        if (ProcessNameCache.TryGetValue(processId, out var cached)
-            && now - cached.CachedUtc < ProcessNameCacheLifetime)
+        var handle = NativeMethods.OpenProcess(NativeMethods.PROCESS_QUERY_LIMITED_INFORMATION, false, processId);
+        if (handle != IntPtr.Zero)
         {
-            return cached.Name;
+            try
+            {
+                if (NativeMethods.GetExitCodeProcess(handle, out var exitCode)
+                    && exitCode != NativeMethods.STILL_ACTIVE)
+                {
+                    ProcessNameCache.TryRemove(processId, out _);
+                    VersionCache.TryRemove(processId, out _);
+                    return (string.Empty, null);
+                }
+
+                long? startTicks = NativeMethods.GetProcessTimes(handle, out var creationFileTime, out _, out _, out _)
+                    ? DateTime.FromFileTimeUtc(creationFileTime).Ticks
+                    : null;
+
+                if (startTicks.HasValue
+                    && ProcessNameCache.TryGetValue(processId, out var cached)
+                    && cached.StartUtcTicks == startTicks.Value
+                    && now - cached.CachedUtc < ProcessNameCacheLifetime)
+                {
+                    return (cached.Name, startTicks);
+                }
+
+                var buffer = new StringBuilder(512);
+                var capacity = buffer.Capacity;
+                if (NativeMethods.QueryFullProcessImageName(handle, 0, buffer, ref capacity) && capacity > 0)
+                {
+                    var name = System.IO.Path.GetFileNameWithoutExtension(buffer.ToString(0, capacity));
+                    if (startTicks.HasValue)
+                        ProcessNameCache[processId] = new ProcessNameCacheEntry(name, startTicks.Value, now);
+                    return (name, startTicks);
+                }
+            }
+            catch
+            {
+                // Fall back to Process.GetProcessById below if Win32 query fails.
+            }
+            finally
+            {
+                NativeMethods.CloseHandle(handle);
+            }
         }
 
         try
         {
             using var process = Process.GetProcessById(processId);
+            if (process.HasExited)
+            {
+                ProcessNameCache.TryRemove(processId, out _);
+                VersionCache.TryRemove(processId, out _);
+                return (string.Empty, null);
+            }
+            var startTicks = process.StartTime.ToUniversalTime().Ticks;
+            if (ProcessNameCache.TryGetValue(processId, out var cached)
+                && cached.StartUtcTicks == startTicks
+                && now - cached.CachedUtc < ProcessNameCacheLifetime)
+            {
+                return (cached.Name, startTicks);
+            }
             var name = process.ProcessName;
-            ProcessNameCache[processId] = new ProcessNameCacheEntry(name, now);
-            return name;
+            ProcessNameCache[processId] = new ProcessNameCacheEntry(name, startTicks, now);
+            return (name, startTicks);
         }
         catch
         {
             // 进程可能在枚举窗口期间退出。清掉旧 PID 缓存，避免之后 PID 复用误判。
             ProcessNameCache.TryRemove(processId, out _);
             VersionCache.TryRemove(processId, out _);
-            return string.Empty;
+            return (string.Empty, null);
         }
     }
 
@@ -375,7 +430,7 @@ public static class ClientWindowDiscovery
         }
     }
 
-    private readonly record struct ProcessNameCacheEntry(string Name, DateTime CachedUtc);
+    private readonly record struct ProcessNameCacheEntry(string Name, long StartUtcTicks, DateTime CachedUtc);
 
     private readonly record struct VersionCacheEntry(DateTime StartUtc, string? Version, DateTime CachedUtc);
 
@@ -417,7 +472,7 @@ public static class ClientWindowDiscovery
         for (var index = 1; index <= entries; index++)
         {
             // Negative PIDs are impossible real process IDs.
-            ProcessNameCache[-index] = new ProcessNameCacheEntry("expired", expired);
+            ProcessNameCache[-index] = new ProcessNameCacheEntry("expired", 0, expired);
             VersionCache[-index] = new VersionCacheEntry(expired, "0.0", expired);
         }
         PruneMetadataCaches(force: true);

@@ -18,6 +18,10 @@ internal static class LockCredentialService
     private static readonly object Gate = new();
     private static byte[]? _salt;
     private static byte[]? _hash;
+    private static int _failedAttempts;
+    private static long _retryAfterTickMs;
+    private const int MaxFailedAttemptsBeforeCooldown = 5;
+    private const long CooldownDurationMs = 30_000;
 
     internal static bool IsConfigured
     {
@@ -41,6 +45,7 @@ internal static class LockCredentialService
             if (_hash is not null)
                 throw new InvalidOperationException("Credential exists; verify the old password before replacing it.");
             WriteCredential(password);
+            ResetRateLimitCore();
         }
     }
 
@@ -49,7 +54,8 @@ internal static class LockCredentialService
         Validate(newPassword);
         lock (Gate)
         {
-            if (!VerifyCore(oldPassword))
+            ThrowIfRateLimitedCore();
+            if (!VerifyAndTrackCore(oldPassword))
                 throw new UnauthorizedAccessException("Invalid current lock password.");
             WriteCredential(newPassword);
         }
@@ -61,15 +67,76 @@ internal static class LockCredentialService
         {
             if (JNestLockPersistence.IsLocked)
                 throw new InvalidOperationException("Unlock JNest before removing its password.");
-            if (!VerifyCore(currentPassword))
+            ThrowIfRateLimitedCore();
+            if (!VerifyAndTrackCore(currentPassword))
                 throw new UnauthorizedAccessException("Invalid current lock password.");
             ClearCredential();
+            ResetRateLimitCore();
         }
     }
 
     internal static bool Verify(string password)
     {
         lock (Gate) return VerifyCore(password);
+    }
+
+    internal enum VerifyOutcome { Succeeded, InvalidPassword, RateLimited, CooldownTriggered }
+
+    internal static VerifyOutcome VerifyWithRateLimit(string password)
+    {
+        lock (Gate)
+        {
+            if (IsRateLimitedCore()) return VerifyOutcome.RateLimited;
+            if (VerifyCore(password))
+            {
+                ResetRateLimitCore();
+                return VerifyOutcome.Succeeded;
+            }
+            return RecordFailureCore() ? VerifyOutcome.CooldownTriggered : VerifyOutcome.InvalidPassword;
+        }
+    }
+
+    internal static bool IsRateLimited()
+    {
+        lock (Gate) return IsRateLimitedCore();
+    }
+
+    private static bool IsRateLimitedCore()
+        => _retryAfterTickMs > 0 && Environment.TickCount64 < _retryAfterTickMs;
+
+    private static void ThrowIfRateLimitedCore()
+    {
+        if (IsRateLimitedCore())
+            throw new TimeoutException("Too many failed lock password attempts. Please retry later.");
+    }
+
+    private static bool VerifyAndTrackCore(string password)
+    {
+        if (VerifyCore(password))
+        {
+            ResetRateLimitCore();
+            return true;
+        }
+        RecordFailureCore();
+        return false;
+    }
+
+    private static bool RecordFailureCore()
+    {
+        _failedAttempts++;
+        if (_failedAttempts >= MaxFailedAttemptsBeforeCooldown)
+        {
+            _retryAfterTickMs = Environment.TickCount64 + CooldownDurationMs;
+            _failedAttempts = 0;
+            return true;
+        }
+        return false;
+    }
+
+    private static void ResetRateLimitCore()
+    {
+        _failedAttempts = 0;
+        _retryAfterTickMs = 0;
     }
 
     private static bool VerifyCore(string password)

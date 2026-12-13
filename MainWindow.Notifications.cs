@@ -18,6 +18,8 @@ public partial class MainWindow
     private int _shellWindowReconcilePending;
     private NativeMethods.WinEventDelegate? _clientActivityCallback;
     private readonly List<IntPtr> _clientActivityHooks = [];
+    private readonly Dictionary<int, (IntPtr NameHook, IntPtr StateHook)> _wechatPidActivityHooks = [];
+    private readonly Dictionary<string, string> _lockedToastTokens = new(StringComparer.Ordinal);
     private ClientWindowEntry? _viewedBadgeEntry;
     private readonly Dictionary<ClientWindowEntry, DateTime> _lastClientActivityScan = [];
     private readonly Dictionary<ClientWindowEntry, int> _activityRetryGeneration = [];
@@ -84,7 +86,7 @@ public partial class MainWindow
             return IntPtr.Zero;
         }
         if (message == NativeMethods.WM_WTSSESSION_CHANGE
-            && wParam.ToInt32() == NativeMethods.WTS_SESSION_UNLOCK)
+            && unchecked((int)wParam.ToInt64()) == NativeMethods.WTS_SESSION_UNLOCK)
         {
             QueueWindowsSessionUnlockRecovery();
             return IntPtr.Zero;
@@ -123,7 +125,7 @@ public partial class MainWindow
             return IntPtr.Zero;
         }
 
-        var shellEvent = wParam.ToInt32();
+        var shellEvent = unchecked((int)wParam.ToInt64());
         if (shellEvent == NativeMethods.HSHELL_FLASH)
         {
             var flashingHandle = lParam;
@@ -246,42 +248,65 @@ public partial class MainWindow
 
     private void StartClientActivityMonitoring()
     {
-        // WinEvent out-of-context 回调只观察客户端窗口，不装载代码到微信。
-        // Windows 不公开跨进程的 Shell_NotifyIcon(NIM_MODIFY) 订阅，也不提供
-        // 能可靠反查每个托盘图标所属微信 PID 的通知。这里监测可归属的窗口
-        // 名称/状态变化；托盘活动不可见时由 HSHELL_FLASH 和前台校准兜底。
+        // WinEvent out-of-context 回调只观察已托管的微信进程窗口，不装载代码到微信，
+        // 也避免以 processId=0 全局订阅把系统其他应用的 NAMECHANGE/STATECHANGE 灌入 UI 线程。
         _clientActivityCallback = OnClientWindowEvent;
-        foreach (var eventId in new[]
-                 {
-                     NativeMethods.EVENT_OBJECT_NAMECHANGE,
-                     NativeMethods.EVENT_OBJECT_STATECHANGE
-                 })
-        {
-            var hook = NativeMethods.SetWinEventHook(
-                eventId, eventId, IntPtr.Zero, _clientActivityCallback,
-                0, 0,
-                NativeMethods.WINEVENT_OUTOFCONTEXT | NativeMethods.WINEVENT_SKIPOWNPROCESS);
-            if (hook != IntPtr.Zero)
-            {
-                _clientActivityHooks.Add(hook);
-            }
-        }
 
         var foregroundHook = NativeMethods.SetWinEventHook(
             NativeMethods.EVENT_SYSTEM_FOREGROUND, NativeMethods.EVENT_SYSTEM_FOREGROUND,
             IntPtr.Zero, _clientActivityCallback, 0, 0, NativeMethods.WINEVENT_OUTOFCONTEXT);
         if (foregroundHook == IntPtr.Zero)
             DiagnosticLogService.WriteActivityEvent("badge-foreground-hook-unavailable");
+        else
+            _clientActivityHooks.Add(foregroundHook);
 
-        DiagnosticLogService.WriteActivityEvent(
-            _clientActivityHooks.Count == 2
-                ? "external-window-events-enabled;tray-modify-unavailable"
-                : "external-window-events-degraded;tray-modify-unavailable");
-        if (foregroundHook != IntPtr.Zero) _clientActivityHooks.Add(foregroundHook);
+        SyncWeChatActivityHooks();
+        DiagnosticLogService.WriteActivityEvent("external-window-events-per-pid-enabled;tray-modify-unavailable");
+    }
+
+    private void SyncWeChatActivityHooks()
+    {
+        if (_isClosing || _clientActivityCallback is null) return;
+        var activeWeChatPids = Entries
+            .Where(entry => entry.Kind == ClientKind.WeChat && entry.ProcessId > 0)
+            .Select(entry => entry.ProcessId)
+            .ToHashSet();
+
+        foreach (var stalePid in _wechatPidActivityHooks.Keys.Where(pid => !activeWeChatPids.Contains(pid)).ToArray())
+        {
+            if (_wechatPidActivityHooks.Remove(stalePid, out var hooks))
+            {
+                if (hooks.NameHook != IntPtr.Zero) NativeMethods.UnhookWinEvent(hooks.NameHook);
+                if (hooks.StateHook != IntPtr.Zero) NativeMethods.UnhookWinEvent(hooks.StateHook);
+            }
+        }
+
+        foreach (var pid in activeWeChatPids)
+        {
+            if (_wechatPidActivityHooks.ContainsKey(pid)) continue;
+            var nameHook = NativeMethods.SetWinEventHook(
+                NativeMethods.EVENT_OBJECT_NAMECHANGE, NativeMethods.EVENT_OBJECT_NAMECHANGE,
+                IntPtr.Zero, _clientActivityCallback, (uint)pid, 0,
+                NativeMethods.WINEVENT_OUTOFCONTEXT | NativeMethods.WINEVENT_SKIPOWNPROCESS);
+            var stateHook = NativeMethods.SetWinEventHook(
+                NativeMethods.EVENT_OBJECT_STATECHANGE, NativeMethods.EVENT_OBJECT_STATECHANGE,
+                IntPtr.Zero, _clientActivityCallback, (uint)pid, 0,
+                NativeMethods.WINEVENT_OUTOFCONTEXT | NativeMethods.WINEVENT_SKIPOWNPROCESS);
+            if (nameHook != IntPtr.Zero || stateHook != IntPtr.Zero)
+            {
+                _wechatPidActivityHooks[pid] = (nameHook, stateHook);
+            }
+        }
     }
 
     private void StopClientActivityMonitoring()
     {
+        foreach (var hooks in _wechatPidActivityHooks.Values)
+        {
+            if (hooks.NameHook != IntPtr.Zero) NativeMethods.UnhookWinEvent(hooks.NameHook);
+            if (hooks.StateHook != IntPtr.Zero) NativeMethods.UnhookWinEvent(hooks.StateHook);
+        }
+        _wechatPidActivityHooks.Clear();
         foreach (var hook in _clientActivityHooks)
         {
             NativeMethods.UnhookWinEvent(hook);
@@ -292,6 +317,7 @@ public partial class MainWindow
         _lastClientActivityScan.Clear();
         _activityRetryGeneration.Clear();
         _lastAccountToast.Clear();
+        _lockedToastTokens.Clear();
         _pendingToastActivation = null;
     }
 
@@ -392,7 +418,10 @@ public partial class MainWindow
         var doNotDisturb = _settings.IsDoNotDisturbActive(TimeOnly.FromDateTime(DateTime.Now));
         if (notifyActivity)
         {
-            ShowTemporaryStatus($"{entry.DisplayName} 收到新消息。", TimeSpan.FromSeconds(5), entry);
+            ShowTemporaryStatus(
+                IsJNestProtected ? "收到新消息。" : $"{entry.DisplayName} 收到新消息。",
+                TimeSpan.FromSeconds(5),
+                entry);
             if (!doNotDisturb && _settings.EnableNotificationSound)
                 SystemSounds.Exclamation.Play();
         }
@@ -479,13 +508,19 @@ public partial class MainWindow
     {
         try
         {
-            if (_isClosing || _trayExitRequested
+            if (_isClosing || _trayExitRequested || _exitChoicePending
                 || Dispatcher.HasShutdownStarted || Dispatcher.HasShutdownFinished) return;
             RestoreFromTray();
             if (IsJNestProtected) LockPasswordInput.Focus();
             if (string.IsNullOrWhiteSpace(argument) || argument == "activate") return;
             var parsed = ToastArguments.Parse(argument);
             var account = parsed.Contains("account") ? parsed["account"] : null;
+            if (string.IsNullOrWhiteSpace(account)
+                && parsed.Contains("accountToken")
+                && _lockedToastTokens.TryGetValue(parsed["accountToken"], out var resolvedAccount))
+            {
+                account = resolvedAccount;
+            }
             var pidText = parsed.Contains("pid") ? parsed["pid"] : null;
             int.TryParse(pidText, out var pid);
             long? started = pid > 0 && parsed.Contains("start")
@@ -516,7 +551,7 @@ public partial class MainWindow
             _pendingToastActivation = null;
             return;
         }
-        if (IsJNestProtected) return;
+        if (IsJNestProtected || _exitChoicePending || GetTopmostHostedModal() is not null) return;
 
         var match = target.BoundEntry;
         if (match is not null)
@@ -576,8 +611,21 @@ public partial class MainWindow
                 .AddText(title)
                 .AddText(body)
                 .AddAudio(new ToastAudio { Silent = true })
-                .AddArgument("account", entry.IdentityKey ?? "")
                 .AddArgument("pid", entry.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            if (isProtected)
+            {
+                if (!string.IsNullOrWhiteSpace(entry.IdentityKey))
+                {
+                    if (_lockedToastTokens.Count > 64) _lockedToastTokens.Clear();
+                    var token = Guid.NewGuid().ToString("N");
+                    _lockedToastTokens[token] = entry.IdentityKey;
+                    toast.AddArgument("accountToken", token);
+                }
+            }
+            else
+            {
+                toast.AddArgument("account", entry.IdentityKey ?? "");
+            }
             if (TryGetProcessStartUtcTicks(entry.ProcessId) is { } processStart)
                 toast.AddArgument("start", processStart.ToString(System.Globalization.CultureInfo.InvariantCulture));
 

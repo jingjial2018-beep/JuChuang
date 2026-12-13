@@ -182,7 +182,7 @@ public sealed class WeChatProfileCacheService
 
     private static string? CopyAvatarToCache(string identityKey, string? sourcePath)
     {
-        if (!IsUsableImage(sourcePath))
+        if (string.IsNullOrWhiteSpace(sourcePath) || !File.Exists(sourcePath))
         {
             return null;
         }
@@ -190,7 +190,7 @@ public sealed class WeChatProfileCacheService
         try
         {
             Directory.CreateDirectory(CacheRoot);
-            var extension = DetectImageExtension(sourcePath!);
+            var extension = DetectImageExtension(sourcePath);
             if (extension is null)
             {
                 return null;
@@ -199,22 +199,37 @@ public sealed class WeChatProfileCacheService
             var baseName = Convert.ToHexString(
                     SHA256.HashData(Encoding.UTF8.GetBytes(identityKey)))
                 .ToLowerInvariant();
-            var destination = Path.Combine(CacheRoot, $"avatar-{baseName}{extension}");
+            var contentHash = ComputeFileHashPrefix(sourcePath);
+            if (contentHash is null)
+            {
+                return null;
+            }
 
-            if (Path.GetFullPath(sourcePath!).Equals(
+            // Include content hash so updated avatars write to a new path without
+            // colliding with WPF's OnDemand file lock on the previous avatar file.
+            var destination = Path.Combine(CacheRoot, $"avatar-{baseName}-{contentHash}{extension}");
+
+            if (Path.GetFullPath(sourcePath).Equals(
                     Path.GetFullPath(destination),
                     StringComparison.OrdinalIgnoreCase))
             {
                 return IsUsableImage(destination) ? destination : null;
             }
 
-            // Stage and fully validate before touching the last known-good avatar.
+            if (File.Exists(destination) && IsUsableImage(destination))
+            {
+                CleanupOlderAvatars(baseName, destination);
+                return destination;
+            }
+
+            // Stage and validate once before moving into place.
             var temporary = destination + "." + Guid.NewGuid().ToString("N") + ".tmp";
             try
             {
-                File.Copy(sourcePath!, temporary);
+                File.Copy(sourcePath, temporary);
                 if (!IsUsableImage(temporary)) return null;
                 File.Move(temporary, destination, overwrite: true);
+                CleanupOlderAvatars(baseName, destination);
                 return destination;
             }
             finally
@@ -226,6 +241,39 @@ public sealed class WeChatProfileCacheService
         catch
         {
             return null;
+        }
+    }
+
+    private static string? ComputeFileHashPrefix(string path)
+    {
+        try
+        {
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read,
+                FileShare.ReadWrite | FileShare.Delete);
+            var hash = SHA256.HashData(stream);
+            return Convert.ToHexString(hash.AsSpan(0, 8)).ToLowerInvariant();
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static void CleanupOlderAvatars(string baseName, string keepFullPath)
+    {
+        try
+        {
+            var keep = Path.GetFullPath(keepFullPath);
+            foreach (var file in Directory.EnumerateFiles(CacheRoot, $"avatar-{baseName}*"))
+            {
+                if (Path.GetFullPath(file).Equals(keep, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                try { File.Delete(file); }
+                catch { /* Previous file may still be held by WPF until layout updates. */ }
+            }
+        }
+        catch
+        {
         }
     }
 
@@ -243,7 +291,7 @@ public sealed class WeChatProfileCacheService
                 .ToLowerInvariant();
             foreach (var file in Directory.EnumerateFiles(
                          CacheRoot,
-                         $"avatar-{baseName}.*"))
+                         $"avatar-{baseName}*"))
             {
                 try
                 {

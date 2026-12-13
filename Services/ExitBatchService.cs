@@ -104,11 +104,26 @@ public static class ExitBatchService
             }
         }
 
+        var killCtsList = killIndices.Select(_ => new CancellationTokenSource()).ToArray();
         var killTasks = killIndices
-            .Select(index => Task.Run(uniqueTargets[index].ForceKill))
+            .Select((index, offset) =>
+            {
+                var target = uniqueTargets[index];
+                var token = killCtsList[offset].Token;
+                return Task.Run(() =>
+                {
+                    if (token.IsCancellationRequested) return;
+                    if (target is SystemExitProcessTarget systemTarget)
+                        systemTarget.ForceKill(token);
+                    else
+                        target.ForceKill();
+                });
+            })
             .ToArray();
         var killOutcomes = await Task.WhenAll(killTasks.Select(
-            (task, offset) => ObserveKillRequestAsync(task, uniqueTargets[killIndices[offset]].ProcessId, operationTimeout)));
+            (task, offset) => ObserveKillRequestAsync(
+                task, killCtsList[offset], uniqueTargets[killIndices[offset]].ProcessId, operationTimeout)));
+        foreach (var cts in killCtsList) cts.Dispose();
 
         var killWaitIndices = new List<int>();
         for (var offset = 0; offset < killIndices.Count; offset++)
@@ -165,29 +180,42 @@ public static class ExitBatchService
     private static async Task<(bool Completed, bool Requested, Exception? Error)> ObserveGracefulRequestAsync(
         Task<bool> task, int processId, TimeSpan timeout)
     {
-        if (await Task.WhenAny(task, Task.Delay(timeout)) != task)
+        try
+        {
+            var requested = await task.WaitAsync(timeout);
+            return (true, requested, null);
+        }
+        catch (TimeoutException)
         {
             ObserveLateFailure(task, "client-exit-graceful-late-worker");
             DiagnosticLogService.WriteActivityEvent($"client-exit-graceful-request-timeout pid={processId}");
             return (false, false, null);
         }
-
-        try { return (true, await task, null); }
-        catch (Exception exception) { return (true, false, exception); }
+        catch (Exception exception)
+        {
+            return (true, false, exception);
+        }
     }
 
     private static async Task<(bool Completed, Exception? Error)> ObserveKillRequestAsync(
-        Task task, int processId, TimeSpan timeout)
+        Task task, CancellationTokenSource cancellation, int processId, TimeSpan timeout)
     {
-        if (await Task.WhenAny(task, Task.Delay(timeout)) != task)
+        try
         {
+            await task.WaitAsync(timeout);
+            return (true, null);
+        }
+        catch (TimeoutException)
+        {
+            cancellation.Cancel();
             ObserveLateFailure(task, "client-exit-kill-late-worker");
             DiagnosticLogService.WriteActivityEvent($"client-exit-kill-request-timeout pid={processId}");
             return (false, null);
         }
-
-        try { await task; return (true, null); }
-        catch (Exception exception) { return (true, exception); }
+        catch (Exception exception)
+        {
+            return (true, exception);
+        }
     }
 
     private static async Task<(bool Exited, Exception? Error)> ObserveExitAsync(
@@ -251,15 +279,58 @@ internal sealed class SystemExitProcessTarget : IExitProcessTarget
         return NativeMethods.PostMessage(windowHandle, NativeMethods.WM_CLOSE, IntPtr.Zero, IntPtr.Zero);
     }
 
-    public void ForceKill()
+    public void ForceKill() => ForceKill(CancellationToken.None);
+
+    internal void ForceKill(CancellationToken cancellationToken)
     {
-        using var current = Process.GetProcessById(processId);
-        VerifyProcessIdentity(current);
-        // WM_CLOSE may destroy the original HWND before process exit. If it remains
-        // valid, it must still belong to the validated PID before Kill is allowed.
-        if (NativeMethods.IsWindow(windowHandle))
-            VerifyWindowOwner();
-        current.Kill(entireProcessTree: false);
+        cancellationToken.ThrowIfCancellationRequested();
+        // Open ONE kernel handle with both query and terminate rights so identity
+        // verification (GetProcessTimes) and TerminateProcess operate on the exact
+        // same kernel process object, eliminating PID-reuse TOCTOU races.
+        var handle = NativeMethods.OpenProcess(
+            NativeMethods.PROCESS_TERMINATE | NativeMethods.PROCESS_QUERY_LIMITED_INFORMATION | NativeMethods.PROCESS_SYNCHRONIZE,
+            bInheritHandle: false,
+            processId);
+        if (handle == IntPtr.Zero)
+        {
+            var error = System.Runtime.InteropServices.Marshal.GetLastWin32Error();
+            if (error == 87) // ERROR_INVALID_PARAMETER: PID no longer exists
+                throw new ExitProcessIdentityException("The validated client process has already exited.");
+            throw new Win32Exception(error, "Unable to open validated client process handle for termination.");
+        }
+
+        try
+        {
+            if (!NativeMethods.GetExitCodeProcess(handle, out var exitCode)
+                || exitCode != NativeMethods.STILL_ACTIVE)
+                throw new ExitProcessIdentityException("The validated client process has already exited.");
+
+            if (!NativeMethods.GetProcessTimes(handle, out var creationFileTime, out _, out _, out _))
+                throw new ExitProcessIdentityException("The client process start time cannot be verified.");
+
+            var currentStart = DateTime.FromFileTimeUtc(creationFileTime).Ticks;
+            if (currentStart != processStartUtcTicks)
+                throw new ExitProcessIdentityException("The client PID now belongs to a different process generation.");
+
+            // WM_CLOSE may destroy the original HWND before process exit. If it remains
+            // valid, it must still belong to the validated PID before Kill is allowed.
+            if (NativeMethods.IsWindow(windowHandle))
+                VerifyWindowOwner();
+
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!NativeMethods.TerminateProcess(handle, 1))
+            {
+                var terminateError = System.Runtime.InteropServices.Marshal.GetLastWin32Error();
+                if (NativeMethods.GetExitCodeProcess(handle, out var afterCode)
+                    && afterCode != NativeMethods.STILL_ACTIVE)
+                    return;
+                throw new Win32Exception(terminateError, "TerminateProcess failed for the validated client process.");
+            }
+        }
+        finally
+        {
+            NativeMethods.CloseHandle(handle);
+        }
     }
 
     private void VerifyProcessIdentity(Process current)

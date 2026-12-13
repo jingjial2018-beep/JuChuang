@@ -6,6 +6,7 @@ namespace JuChuang;
 public partial class LockPasswordDialog : Window
 {
     private readonly bool _changeExisting;
+    private bool _isSubmitting;
 
     public LockPasswordDialog(bool changeExisting = false)
     {
@@ -40,27 +41,49 @@ public partial class LockPasswordDialog : Window
                 ? Visibility.Visible : Visibility.Collapsed;
     }
 
-    private void Cancel_Click(object sender, RoutedEventArgs e) => DialogResult = false;
-
-    private void Confirm_Click(object sender, RoutedEventArgs e)
+    private void Cancel_Click(object sender, RoutedEventArgs e)
     {
+        if (_isSubmitting) return;
+        DialogResult = false;
+    }
+
+    private async void Confirm_Click(object sender, RoutedEventArgs e)
+    {
+        if (_isSubmitting) return;
         ErrorText.Text = "";
+        var oldPassword = OldPasswordBox.Password;
         var first = NewPasswordBox.Password;
         var second = ConfirmPasswordBox.Password;
 
         // Both empty fields mean removal only in change-password mode.
         if (LockCredentialService.IsRemovalRequest(_changeExisting, first, second))
         {
+            if (LockCredentialService.IsRateLimited())
+            {
+                ErrorText.Text = "尝试过于频繁，请稍后再试。";
+                return;
+            }
+
+            _isSubmitting = true;
+            SetFormInteractive(false);
             try
             {
-                if (!LockCredentialService.Verify(OldPasswordBox.Password))
+                var verifyOutcome = await Task.Run(() => LockCredentialService.VerifyWithRateLimit(oldPassword));
+                if (!IsLoaded) return;
+                if (verifyOutcome != LockCredentialService.VerifyOutcome.Succeeded)
                 {
-                    ErrorText.Text = "当前密码不正确。";
+                    ErrorText.Text = verifyOutcome switch
+                    {
+                        LockCredentialService.VerifyOutcome.CooldownTriggered => "密码错误次数过多，请 30 秒后重试。",
+                        LockCredentialService.VerifyOutcome.RateLimited => "尝试过于频繁，请稍后再试。",
+                        _ => "当前密码不正确。"
+                    };
                     OldPasswordBox.Clear();
                     OldPasswordBox.Focus();
                     return;
                 }
 
+                SetFormInteractive(true);
                 var confirm = new LockRemovalConfirmDialog { Owner = this };
                 if (confirm.ShowDialog() != true)
                 {
@@ -68,12 +91,18 @@ public partial class LockPasswordDialog : Window
                     return;
                 }
 
+                SetFormInteractive(false);
                 // Check the password again at the actual point of deletion.
-                LockCredentialService.RemovePassword(OldPasswordBox.Password);
+                await Task.Run(() => LockCredentialService.RemovePassword(oldPassword));
+                if (!IsLoaded) return;
                 OldPasswordBox.Clear();
                 NewPasswordBox.Clear();
                 ConfirmPasswordBox.Clear();
                 DialogResult = true;
+            }
+            catch (TimeoutException)
+            {
+                ErrorText.Text = "尝试过于频繁，请稍后再试。";
             }
             catch (UnauthorizedAccessException)
             {
@@ -84,6 +113,11 @@ public partial class LockPasswordDialog : Window
             catch (Exception)
             {
                 ErrorText.Text = "取消密码失败，请检查权限后重试。";
+            }
+            finally
+            {
+                _isSubmitting = false;
+                SetFormInteractive(true);
             }
             return;
         }
@@ -102,21 +136,39 @@ public partial class LockPasswordDialog : Window
             return;
         }
 
+        if (_changeExisting && LockCredentialService.IsRateLimited())
+        {
+            ErrorText.Text = "尝试过于频繁，请稍后再试。";
+            return;
+        }
+
+        _isSubmitting = true;
+        SetFormInteractive(false);
         try
         {
-            if (_changeExisting)
-                LockCredentialService.ChangePassword(OldPasswordBox.Password, first);
-            else
-                LockCredentialService.SetPassword(first);
+            await Task.Run(() =>
+            {
+                if (_changeExisting)
+                    LockCredentialService.ChangePassword(oldPassword, first);
+                else
+                    LockCredentialService.SetPassword(first);
+            });
+            if (!IsLoaded) return;
 
             OldPasswordBox.Clear();
             NewPasswordBox.Clear();
             ConfirmPasswordBox.Clear();
             DialogResult = true;
         }
+        catch (TimeoutException)
+        {
+            ErrorText.Text = "尝试过于频繁，请稍后再试。";
+        }
         catch (UnauthorizedAccessException)
         {
-            ErrorText.Text = "当前密码不正确。";
+            ErrorText.Text = LockCredentialService.IsRateLimited()
+                ? "密码错误次数过多，请 30 秒后重试。"
+                : "当前密码不正确。";
             OldPasswordBox.Clear();
             OldPasswordBox.Focus();
         }
@@ -124,5 +176,16 @@ public partial class LockPasswordDialog : Window
         {
             ErrorText.Text = "密码保存失败，请检查当前 Windows 用户目录是否可写。";
         }
+        finally
+        {
+            _isSubmitting = false;
+            SetFormInteractive(true);
+        }
+    }
+
+    private void SetFormInteractive(bool enabled)
+    {
+        if (Content is UIElement root)
+            root.IsEnabled = enabled;
     }
 }

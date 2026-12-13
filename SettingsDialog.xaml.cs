@@ -42,7 +42,12 @@ public partial class SettingsDialog : Window
         StartupService.SetEnabled(StartupCheck.IsChecked == true);
         var actual = StartupService.IsEnabled();
         _settings.LaunchAtStartup = actual;
-        if (StartupCheck.IsChecked != actual) StartupCheck.IsChecked = actual;
+        if (StartupCheck.IsChecked != actual)
+        {
+            _loading = true;
+            try { StartupCheck.IsChecked = actual; }
+            finally { _loading = false; }
+        }
         SaveSettings();
         _startupSettingsChanged();
     }

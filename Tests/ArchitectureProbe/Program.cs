@@ -849,6 +849,87 @@ Run("GuardedRunner isolates a failing scan and keeps later scans working", () =>
     Assert(captured.Count == 2, "each failure must be handed to the failure callback exactly once");
 });
 
+Run("ClientLauncher only accepts local Weixin.exe or WeChat.exe executables", () =>
+{
+    var tempDir = Path.Combine(Path.GetTempPath(), "jnest-launcher-probe-" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(tempDir);
+    try
+    {
+        var weixin = Path.Combine(tempDir, "Weixin.exe");
+        var wechat = Path.Combine(tempDir, "WeChat.exe");
+        var other = Path.Combine(tempDir, "notepad.exe");
+        File.WriteAllText(weixin, "");
+        File.WriteAllText(wechat, "");
+        File.WriteAllText(other, "");
+
+        Assert(ClientLauncher.IsAllowedWeChatExecutablePath(weixin), "local Weixin.exe must be accepted");
+        Assert(ClientLauncher.IsAllowedWeChatExecutablePath(wechat), "local WeChat.exe must be accepted");
+        Assert(!ClientLauncher.IsAllowedWeChatExecutablePath(other), "unrelated executable must be rejected");
+        Assert(!ClientLauncher.IsAllowedWeChatExecutablePath(@"\\server\share\Weixin.exe"), "UNC path must be rejected");
+        Assert(!ClientLauncher.IsAllowedWeChatExecutablePath(@"Weixin.exe"), "relative path must be rejected");
+        Assert(!ClientLauncher.IsAllowedWeChatExecutablePath(Path.Combine(tempDir, "missing", "Weixin.exe")),
+            "missing executable must be rejected");
+    }
+    finally
+    {
+        try { Directory.Delete(tempDir, recursive: true); } catch { }
+    }
+});
+
+Run("WhatsApp process discovery rejects unrelated process names containing whatsapp", () =>
+{
+    Assert(ClientWindowDiscovery.TryGetKind("WhatsApp", "WhatsApp", "ApplicationFrameWindow", out var k1)
+           && k1 == ClientKind.WhatsApp, "WhatsApp.exe must be recognized");
+    Assert(ClientWindowDiscovery.TryGetKind("WhatsApp.Root", "", "ApplicationFrameWindow", out var k2)
+           && k2 == ClientKind.WhatsApp, "WhatsApp.Root.exe must be recognized");
+    Assert(!ClientWindowDiscovery.TryGetKind("my-whatsapp-helper", "Helper", "Chrome_WidgetWin_1", out _),
+        "unrelated process containing 'whatsapp' must not be hijacked");
+});
+
+Run("Diagnostic activity and default error logs redact paths and omit stack traces", () =>
+{
+    var logDir = Path.Combine(Path.GetTempPath(), "jnest-diag-redact-probe-" + Guid.NewGuid().ToString("N"));
+    var previous = DiagnosticLogService.DirectoryPathOverride;
+    DiagnosticLogService.DirectoryPathOverride = logDir;
+    try
+    {
+        DiagnosticLogService.WriteActivityEvent(@"probe C:\Users\Alice\Documents\xwechat_files\custom_acct_01\wxid_abc123");
+        DiagnosticLogService.WriteErrorEvent("redact-probe", new InvalidOperationException("failure at D:/xwechat_files/my_custom_id/db"));
+        var logText = string.Join("\n", Directory.EnumerateFiles(logDir, "diagnostics-*.log").Select(File.ReadAllText));
+        Assert(!logText.Contains("Alice", StringComparison.OrdinalIgnoreCase), "Windows user name leaked in activity log");
+        Assert(!logText.Contains("wxid_abc123", StringComparison.OrdinalIgnoreCase), "wxid leaked in activity log");
+        Assert(!logText.Contains("custom_acct_01", StringComparison.OrdinalIgnoreCase), "custom WeChat folder leaked in activity log");
+        Assert(!logText.Contains("my_custom_id", StringComparison.OrdinalIgnoreCase), "custom WeChat folder leaked in error log");
+        if (!DiagnosticLogService.IsDetailedTraceEnabled)
+        {
+            Assert(!logText.Contains("\tstack=", StringComparison.Ordinal), "default error log must omit full stack trace");
+        }
+    }
+    finally
+    {
+        DiagnosticLogService.DirectoryPathOverride = previous;
+        try { Directory.Delete(logDir, recursive: true); } catch { }
+    }
+});
+
+Run("Application manifest declares the official Windows 10/11 supportedOS GUID", () =>
+{
+    var dir = new DirectoryInfo(AppContext.BaseDirectory);
+    string? manifestPath = null;
+    while (dir is not null)
+    {
+        var candidate = Path.Combine(dir.FullName, "app.manifest");
+        if (File.Exists(candidate)) { manifestPath = candidate; break; }
+        dir = dir.Parent;
+    }
+    Assert(manifestPath is not null, "app.manifest could not be located from test output directory");
+    var manifest = File.ReadAllText(manifestPath!);
+    Assert(manifest.Contains("{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}", StringComparison.OrdinalIgnoreCase),
+        "app.manifest must declare the official Windows 10/11 supportedOS GUID");
+    Assert(!manifest.Contains("{4f476546-937b-4e55-9944-31f3fe8efcb0}", StringComparison.OrdinalIgnoreCase),
+        "invalid legacy supportedOS GUID remains in app.manifest");
+});
+
 if (failures.Count > 0)
 {
     Console.Error.WriteLine("Architecture regression probe failed:");
