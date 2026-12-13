@@ -75,6 +75,7 @@ internal static class Program
                 await Run("Disabled detailed trace does not build messages", CoverageHarness.LazyDebugTrace);
                 await Run("Existing mutex opener never creates a missing object", ExistingMutexOpen);
                 await Run("Locked JNest disables workspace controls and blocks tray exit bypass", LockedTrayExitBlocked);
+                await Run("WeChat dot badge does not alert or set taskbar overlay while counted unread does", WeChatDotDoesNotTriggerAlertOrTaskbarOverlay);
             }
             finally
             {
@@ -1113,6 +1114,67 @@ internal static class Program
                 lockState.UnlockCompleted();
             }
             CloseWithoutPrompt(window);
+        }
+    }
+
+    private static Task WeChatDotDoesNotTriggerAlertOrTaskbarOverlay()
+    {
+        EnsureResources();
+        var type = typeof(App).Assembly.GetType("JuChuang.MainWindow")!;
+        var window = (Window)Activator.CreateInstance(type)!;
+        var entries = (ICollection<ClientWindowEntry>)type.GetProperty("Entries")!.GetValue(window)!;
+        var wechat = new ClientWindowEntry(new IntPtr(0x2100), 4100, "Weixin", "Weixin",
+            ClientKind.WeChat, "微信测试", null, ClientSessionState.Main);
+        var whatsapp = new ClientWindowEntry(new IntPtr(0x2200), 4200, "WhatsApp", "WhatsApp",
+            ClientKind.WhatsApp, "WhatsApp测试", null, ClientSessionState.Main);
+        var observedUtc = new DateTime(2026, 12, 13, 10, 0, 0, DateTimeKind.Utc);
+        try
+        {
+            entries.Add(wechat);
+            entries.Add(whatsapp);
+
+            Apply(wechat, BadgeResult.NoBadge);
+            Apply(wechat, BadgeResult.Dot);
+            Assert(wechat.AlertDisplayMode == AlertDisplayMode.None && wechat.MessageAlertCount == 0,
+                "WeChat dot unexpectedly set sidebar alert state");
+            Assert(window.TaskbarItemInfo?.Overlay is null,
+                "WeChat dot unexpectedly set taskbar unread overlay");
+            Assert(Field(window, "_pendingStatusText") is null,
+                "WeChat dot unexpectedly triggered account attention notification");
+
+            // A confirmed numeric unread badge for WeChat must still alert.
+            var one = new BadgeResult(true, 1, BadgeConfidenceLevel.High);
+            Apply(wechat, one);
+            Apply(wechat, one);
+            Assert(wechat.AlertDisplayMode == AlertDisplayMode.Count && wechat.MessageAlertCount == 1,
+                "WeChat counted unread did not set sidebar count");
+            Assert(window.TaskbarItemInfo?.Overlay is not null,
+                "WeChat counted unread did not set taskbar unread overlay");
+            Assert(Field(window, "_pendingStatusText") is not null,
+                "WeChat counted unread did not trigger account attention notification");
+
+            // Clear WeChat and confirm WhatsApp still supports pure dot badges.
+            Apply(wechat, BadgeResult.NoBadge);
+            Apply(wechat, BadgeResult.NoBadge);
+            Assert(window.TaskbarItemInfo?.Overlay is null, "clearing WeChat did not clear taskbar overlay");
+
+            Apply(whatsapp, BadgeResult.NoBadge);
+            Apply(whatsapp, BadgeResult.Dot);
+            Assert(whatsapp.AlertDisplayMode == AlertDisplayMode.Dot,
+                "WhatsApp dot badge stopped displaying");
+            Assert(window.TaskbarItemInfo?.Overlay is not null,
+                "WhatsApp dot badge did not set taskbar unread overlay");
+        }
+        finally
+        {
+            CloseWithoutPrompt(window);
+        }
+        return Task.CompletedTask;
+
+        void Apply(ClientWindowEntry target, BadgeResult result, int gapMs = 450)
+        {
+            observedUtc = observedUtc.AddMilliseconds(gapMs);
+            Call(window, "TryApplyBadgeObservation", target, result, target.BadgeObservationVersion, observedUtc, null!);
         }
     }
 

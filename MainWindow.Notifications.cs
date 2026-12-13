@@ -218,6 +218,7 @@ public partial class MainWindow
         }
 
         if (entry is null) return;
+        StopTaskbarFlash();
         DismissAccountToast(entry);
         RequestSelectedBadgeCalibration(entry);
     }
@@ -441,7 +442,11 @@ public partial class MainWindow
             ShowAccountNotification(entry);
         }
 
-        if (!notifyActivity || !_settings.EnableTaskbarFlash) return;
+        if (!notifyActivity || !_settings.EnableTaskbarFlash
+            || (!IsJNestProtected && IsManagerInForeground()))
+        {
+            return;
+        }
 
         var flashInfo = new NativeMethods.FLASHWINFO
         {
@@ -456,25 +461,28 @@ public partial class MainWindow
         DiagnosticLogService.WriteActivityEvent("taskbar-flash-requested", entry.ProcessId);
     }
 
+    private void StopTaskbarFlash()
+    {
+        var handle = new WindowInteropHelper(this).Handle;
+        if (handle == IntPtr.Zero) return;
+        var info = new NativeMethods.FLASHWINFO
+        {
+            Size = (uint)System.Runtime.InteropServices.Marshal.SizeOf<NativeMethods.FLASHWINFO>(),
+            Window = handle,
+            Flags = NativeMethods.FLASHW_STOP,
+            Count = 0,
+            Timeout = 0
+        };
+        NativeMethods.FlashWindowEx(ref info);
+    }
+
     private void ApplyNotificationPreferences()
     {
         // Disabling a channel stops its outstanding indicator without affecting
         // unread badge detection or the other two notification channels.
         if (!_settings.EnableTaskbarFlash)
         {
-            var handle = new WindowInteropHelper(this).Handle;
-            if (handle != IntPtr.Zero)
-            {
-                var info = new NativeMethods.FLASHWINFO
-                {
-                    Size = (uint)System.Runtime.InteropServices.Marshal.SizeOf<NativeMethods.FLASHWINFO>(),
-                    Window = handle,
-                    Flags = NativeMethods.FLASHW_STOP,
-                    Count = 0,
-                    Timeout = 0
-                };
-                NativeMethods.FlashWindowEx(ref info);
-            }
+            StopTaskbarFlash();
         }
 
         if (!_settings.EnableToastNotifications)

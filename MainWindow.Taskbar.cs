@@ -81,7 +81,8 @@ public partial class MainWindow
 
         TaskbarItemInfo ??= new TaskbarItemInfo();
         TaskbarItemInfo.Overlay = Entries.Any(entry =>
-            entry.AlertDisplayMode != AlertDisplayMode.None)
+            entry.AlertDisplayMode == AlertDisplayMode.Count
+            || (entry.Kind != ClientKind.WeChat && entry.AlertDisplayMode == AlertDisplayMode.Dot))
             ? UnreadTaskbarOverlay : null;
     }
 

@@ -357,10 +357,10 @@ public partial class MainWindow
             if (gap < BadgeConfirmationMinGap) return true;
         }
 
-        var shouldNotify = BadgeAttentionPolicy.IsNewUnread(stable.Stable, detection);
-        var shouldToast = entry.Kind == ClientKind.WeChat
+        var shouldNotify = entry.Kind == ClientKind.WeChat
             ? BadgeAttentionPolicy.ObserveCountedUnread(ref stable.CountedUnreadBaseline, detection)
-            : shouldNotify;
+            : BadgeAttentionPolicy.IsNewUnread(stable.Stable, detection);
+        var shouldToast = shouldNotify;
         if (detection.Confidence == BadgeConfidenceLevel.NoBadge)
             stable.CountedUnreadBaseline = 0;
 
@@ -410,7 +410,9 @@ public partial class MainWindow
                 break;
             case BadgeConfidenceLevel.Medium:
                 entry.MessageAlertCount = 0;
-                entry.AlertDisplayMode = AlertDisplayMode.Dot;
+                entry.AlertDisplayMode = entry.Kind == ClientKind.WeChat
+                    ? AlertDisplayMode.None
+                    : AlertDisplayMode.Dot;
                 break;
             default:
                 entry.MessageAlertCount = 0;
