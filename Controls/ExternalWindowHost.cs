@@ -1,4 +1,4 @@
-using System.Collections.Concurrent;
+﻿using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Windows;
@@ -165,7 +165,7 @@ public sealed class ExternalWindowHost : HwndHost
         if (!_hostedWindows.TryGetValue(handle, out var state) || state.CenterInHost == centerInHost) return;
         _hostedWindows[handle] = state with { CenterInHost = centerInHost };
         if (NativeMethods.IsWindow(handle))
-            NativeMethods.ApplyHostedVisualChrome(handle, suppressShadow: !centerInHost);
+            NativeMethods.ApplyHostedVisualChrome(handle);
         if (_currentHandle == handle) ResizeCurrentWindow();
     }
 
@@ -282,7 +282,7 @@ public sealed class ExternalWindowHost : HwndHost
                 | NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_FRAMECHANGED | attachZOrderFlags);
             // 托管期间关闭 Windows 11 顶层窗口的 DWM 阴影、圆角与 1px 外框，消除悬浮感；
             // 弹出/退出时 DetachWindow 会通过 ApplyNativeChromeState 还原原生外观。
-            NativeMethods.ApplyHostedVisualChrome(handle, suppressShadow: !state.CenterInHost);
+            NativeMethods.ApplyHostedVisualChrome(handle);
             // 保留客户端完整原生样式：不清除标题栏/边框/圆角，仅在接入时清掉
             // 可能残留的旧裁剪区域，后续由 ApplyClipRegion 重新设定直角裁剪。
             NativeMethods.SetWindowRgn(handle, IntPtr.Zero, true);
@@ -373,7 +373,7 @@ public sealed class ExternalWindowHost : HwndHost
             // Redraw of Qt's top-level HWND can clear a previously valid region or DWM attributes.
             RepairSelectedClipIfNeeded(handle);
             if (_hostedWindows.TryGetValue(handle, out var refreshState) && !refreshState.CenterInHost)
-                NativeMethods.ApplyHostedVisualChrome(handle, suppressShadow: true);
+                NativeMethods.ApplyHostedVisualChrome(handle);
             return redrawn && VerifyHostedWindow(handle, active: true);
         }
         return true;
@@ -689,7 +689,7 @@ public sealed class ExternalWindowHost : HwndHost
             NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_FRAMECHANGED
             | NativeMethods.SWP_SHOWWINDOW | zOrderFlags);
         ApplyClipRegion(_currentHandle, hostRect.Width, hostRect.Height, insets, 0);
-        NativeMethods.ApplyHostedVisualChrome(_currentHandle, suppressShadow: true);
+        NativeMethods.ApplyHostedVisualChrome(_currentHandle);
     }
 
     /// <summary>

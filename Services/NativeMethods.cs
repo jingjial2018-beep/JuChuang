@@ -72,7 +72,6 @@ internal static class NativeMethods
     internal const int DWMWCP_DONOTROUND = 1;
     internal const int DWMWCP_ROUND = 2;
     internal const int DWMNCRP_USEWINDOWSTYLE = 0;
-    internal const int DWMNCRP_DISABLED = 1;
     internal const int DwmColorDefault = unchecked((int)0xFFFFFFFF);
     internal const int DwmColorNone = unchecked((int)0xFFFFFFFE);
     // v0.2.1 forced #E1E1E6. Treat that value as a legacy override and return
@@ -574,11 +573,12 @@ internal static class NativeMethods
     }
 
     /// <summary>
-    /// Removes Windows 11 floating-window cues (drop shadow, 1px DWM border, and
-    /// rounded corners) while a client is hosted flush inside the workspace.
-    /// DetachWindow restores the client's original native DWM chrome via ApplyNativeChromeState.
+    /// Removes the Windows 11 rounded corners and 1px DWM border while a client is hosted
+    /// flush inside the workspace. The DWM non-client rendering policy is deliberately left
+    /// untouched: DWMNCRP_DISABLED makes Windows draw a classic thick grey frame.
+    /// DetachWindow restores the client's original chrome via ApplyNativeChromeState.
     /// </summary>
-    internal static void ApplyHostedVisualChrome(IntPtr hWnd, bool suppressShadow)
+    internal static void ApplyHostedVisualChrome(IntPtr hWnd)
     {
         var cornerPreference = DWMWCP_DONOTROUND;
         DwmSetWindowAttribute(
@@ -593,19 +593,6 @@ internal static class NativeMethods
             DWMWA_BORDER_COLOR,
             ref borderColor,
             sizeof(int));
-
-        var policy = suppressShadow ? DWMNCRP_DISABLED : DWMNCRP_USEWINDOWSTYLE;
-        var result = DwmSetWindowAttribute(
-            hWnd,
-            DWMWA_NCRENDERING_POLICY,
-            ref policy,
-            sizeof(int));
-        if (result != 0)
-        {
-            GetWindowThreadProcessId(hWnd, out var processId);
-            DiagnosticLogService.WriteDebugEvent(
-                () => $"host-shadow-suppression-failed hresult=0x{result:X8}", (int)processId);
-        }
     }
 }
 
