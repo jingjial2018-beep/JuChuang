@@ -69,11 +69,9 @@ internal static class NativeMethods
     internal const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
     internal const int DWMWA_BORDER_COLOR = 34;
     internal const int DWMWA_CAPTION_COLOR = 35;
-    internal const int DWMWCP_DONOTROUND = 1;
     internal const int DWMWCP_ROUND = 2;
     internal const int DWMNCRP_USEWINDOWSTYLE = 0;
     internal const int DwmColorDefault = unchecked((int)0xFFFFFFFF);
-    internal const int DwmColorNone = unchecked((int)0xFFFFFFFE);
     // v0.2.1 forced #E1E1E6. Treat that value as a legacy override and return
     // it to DWM's native theme so an already-running client also recovers.
     internal const int LegacyHostedClientChromeColorRef = 0x00E6E1E1;
@@ -84,11 +82,8 @@ internal static class NativeMethods
     internal const uint WM_CANCELMODE = 0x001F;
     internal const uint WM_EXITSIZEMOVE = 0x0232;
     internal const int WM_WTSSESSION_CHANGE = 0x02B1;
-    internal const int WM_POWERBROADCAST = 0x0218;
     internal const int WM_DPICHANGED = 0x02E0;
     internal const int WTS_SESSION_UNLOCK = 0x8;
-    internal const int PBT_APMRESUMESUSPEND = 0x0007;
-    internal const int PBT_APMRESUMEAUTOMATIC = 0x0012;
     internal const int NOTIFY_FOR_THIS_SESSION = 0;
     internal const int WA_ACTIVE = 1;
     internal const uint EVENT_SYSTEM_MOVESIZESTART = 0x000A;
@@ -569,29 +564,6 @@ internal static class NativeMethods
             hWnd,
             DWMWA_TRANSITIONS_FORCEDISABLED,
             ref disabled,
-            sizeof(int));
-    }
-
-    /// <summary>
-    /// Removes the Windows 11 rounded corners and 1px DWM border while a client is hosted
-    /// flush inside the workspace. The DWM non-client rendering policy is deliberately left
-    /// untouched: DWMNCRP_DISABLED makes Windows draw a classic thick grey frame.
-    /// DetachWindow restores the client's original chrome via ApplyNativeChromeState.
-    /// </summary>
-    internal static void ApplyHostedVisualChrome(IntPtr hWnd)
-    {
-        var cornerPreference = DWMWCP_DONOTROUND;
-        DwmSetWindowAttribute(
-            hWnd,
-            DWMWA_WINDOW_CORNER_PREFERENCE,
-            ref cornerPreference,
-            sizeof(int));
-
-        var borderColor = DwmColorNone;
-        DwmSetWindowAttribute(
-            hWnd,
-            DWMWA_BORDER_COLOR,
-            ref borderColor,
             sizeof(int));
     }
 }

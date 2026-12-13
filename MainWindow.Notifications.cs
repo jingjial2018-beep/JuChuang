@@ -91,14 +91,6 @@ public partial class MainWindow
             QueueWindowsSessionUnlockRecovery();
             return IntPtr.Zero;
         }
-        if (message == NativeMethods.WM_POWERBROADCAST
-            && unchecked((int)wParam.ToInt64()) is NativeMethods.PBT_APMRESUMEAUTOMATIC
-                or NativeMethods.PBT_APMRESUMESUSPEND)
-        {
-            DiagnosticLogService.WriteActivityEvent("power-resume-observed");
-            QueueWindowsSessionUnlockRecovery();
-            return IntPtr.Zero;
-        }
         if (message == NativeMethods.WM_GETMINMAXINFO && lParam != IntPtr.Zero)
         {
             // Win32 monitor/work rectangles are already in physical screen pixels.
