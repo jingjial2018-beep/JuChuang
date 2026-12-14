@@ -1722,7 +1722,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         }
 
         CurrentStatusText.Text = entry.IsAttached
-            ? BuildCurrentStatusText(entry, "已接入")
+            ? BuildCurrentStatusText(entry, "在线")
             : BuildCurrentStatusText(entry, "当前为独立窗口");
     }
 
@@ -1772,7 +1772,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         }
 
         CurrentStatusText.Text = BuildCurrentStatusText(entry,
-            entry.Status == "接入异常" ? "接入异常" : "已接入");
+            entry.Status == "接入异常" ? "接入异常" : "在线");
         PopOutButtonText.Text = "弹出窗口";
         EmptyState.Visibility = Visibility.Collapsed;
         WindowHost.Visibility = Visibility.Visible;
@@ -1783,7 +1783,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         if (showVerified && entry.Status == "接入异常")
         {
             entry.Status = "已接入";
-            CurrentStatusText.Text = BuildCurrentStatusText(entry, "已接入");
+            CurrentStatusText.Text = BuildCurrentStatusText(entry, "在线");
         }
         UpdateWindowCount();
         SyncWeChatLoginPrompts();
@@ -2210,7 +2210,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             DiagnosticLogService.WriteAccountEvent(entry, "host-refresh-confirmed-failure");
         entry.Status = verified ? "已接入" : "接入异常";
         CurrentStatusText.Text = BuildCurrentStatusText(entry,
-            verified ? "已接入" : "窗口显示异常");
+            verified ? "在线" : "窗口显示异常");
         UpdateWindowCount();
     }
 
