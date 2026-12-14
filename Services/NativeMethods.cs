@@ -68,7 +68,9 @@ internal static class NativeMethods
     internal const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
     internal const int DWMWA_BORDER_COLOR = 34;
     internal const int DWMWA_CAPTION_COLOR = 35;
+    internal const int DWMWCP_DONOTROUND = 1;
     internal const int DWMWCP_ROUND = 2;
+    internal const int RGN_DIFF = 4;
     internal const int DWMNCRP_USEWINDOWSTYLE = 0;
     internal const int DwmColorDefault = unchecked((int)0xFFFFFFFF);
     // v0.2.1 forced #E1E1E6. Treat that value as a legacy override and return
@@ -329,6 +331,9 @@ internal static class NativeMethods
         int right,
         int bottom);
 
+    [DllImport("gdi32.dll", SetLastError = true)]
+    internal static extern int CombineRgn(IntPtr hrgnDest, IntPtr hrgnSrc1, IntPtr hrgnSrc2, int fnCombineMode);
+
     [DllImport("gdi32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     internal static extern bool DeleteObject(IntPtr hObject);
@@ -487,6 +492,12 @@ internal static class NativeMethods
             nonClientPolicy,
             hasTransitionsDisabled,
             transitionsDisabled);
+    }
+
+    internal static void ApplySquareCornersForHolePunch(IntPtr hWnd)
+    {
+        var cornerPreference = DWMWCP_DONOTROUND;
+        DwmSetWindowAttribute(hWnd, DWMWA_WINDOW_CORNER_PREFERENCE, ref cornerPreference, sizeof(int));
     }
 
     internal static void ApplyNativeChromeState(IntPtr hWnd, DwmChromeState state)
