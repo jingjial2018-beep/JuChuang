@@ -1766,6 +1766,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         {
             CurrentStatusText.Text = BuildCurrentStatusText(entry, "当前为独立窗口");
             PopOutButtonText.Text = "嵌入窗口";
+            PopOutButton.ToolTip = "将当前客户端重新嵌入 JNest";
             WindowHost.HideAll();
             SetEmptyState("窗口已弹出到桌面", "点击顶部“嵌入窗口”即可把它放回JNest。");
             return;
@@ -1774,6 +1775,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         CurrentStatusText.Text = BuildCurrentStatusText(entry,
             entry.Status == "接入异常" ? "接入异常" : "在线");
         PopOutButtonText.Text = "弹出窗口";
+        PopOutButton.ToolTip = "将当前客户端恢复为桌面独立窗口";
         EmptyState.Visibility = Visibility.Collapsed;
         WindowHost.Visibility = Visibility.Visible;
         // A single strict HWND verification may fail while the native window
@@ -1793,6 +1795,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
     private void PopOutButton_Click(object sender, RoutedEventArgs e)
     {
+        if (IsJNestProtected || _isClosing || _allExitInProgress) return;
         var entry = SelectedEntry;
         if (entry is null || !IsVerifiedClientWindow(entry))
         {
@@ -2113,12 +2116,14 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
     private void Settings_Click(object sender, RoutedEventArgs e)
     {
+        if (IsJNestProtected || _isClosing || _allExitInProgress) return;
         ShowHostedModalDialog(new SettingsDialog(
             _settings, ApplyNotificationPreferences, RefreshStartupMenuState));
     }
 
     private void About_Click(object sender, RoutedEventArgs e)
     {
+        if (IsJNestProtected || _isClosing || _allExitInProgress) return;
         ShowHostedModalDialog(new AboutDialog());
     }
 

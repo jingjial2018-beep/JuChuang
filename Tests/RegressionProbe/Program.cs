@@ -75,6 +75,7 @@ internal static class Program
                 await Run("Disabled detailed trace does not build messages", CoverageHarness.LazyDebugTrace);
                 await Run("Existing mutex opener never creates a missing object", ExistingMutexOpen);
                 await Run("Locked JNest disables workspace controls and blocks tray exit bypass", LockedTrayExitBlocked);
+                await Run("Titlebar menu button is non-focusable and workspace status uses 13 DIP", TitlebarMenuAndStatusChecks);
                 await Run("WeChat dot badge does not alert or set taskbar overlay while counted unread does", WeChatDotDoesNotTriggerAlertOrTaskbarOverlay);
             }
             finally
@@ -1103,6 +1104,11 @@ internal static class Program
             Assert(Call(window, "GetTopmostHostedModal") is null, "locked tray exit opened a modal dialog");
             Assert(lockError.Text.Contains("解锁", StringComparison.Ordinal), "locked tray exit did not prompt user to unlock");
 
+            Call(window, "Settings_Click", window, new RoutedEventArgs());
+            Call(window, "About_Click", window, new RoutedEventArgs());
+            Call(window, "PopOutButton_Click", window, new RoutedEventArgs());
+            Assert(Call(window, "GetTopmostHostedModal") is null, "locked menu actions opened a modal dialog");
+
             Assert(lockState.BeginUnlock(true), "could not unlock test window");
             lockState.UnlockCompleted();
         }
@@ -1115,6 +1121,25 @@ internal static class Program
             }
             CloseWithoutPrompt(window);
         }
+    }
+
+    private static Task TitlebarMenuAndStatusChecks()
+    {
+        EnsureResources();
+        var type = typeof(App).Assembly.GetType("JuChuang.MainWindow")!;
+        var window = (Window)Activator.CreateInstance(type)!;
+        try
+        {
+            var menuButton = (Button)Field(window, "MainMenuButton")!;
+            var statusText = (TextBlock)Field(window, "CurrentStatusText")!;
+            Assert(!menuButton.Focusable, "MainMenuButton remained focusable and can stay highlighted after closing menu");
+            Assert(Math.Abs(statusText.FontSize - 13.0) < 0.01, $"Expected CurrentStatusText FontSize 13, got {statusText.FontSize}");
+        }
+        finally
+        {
+            CloseWithoutPrompt(window);
+        }
+        return Task.CompletedTask;
     }
 
     private static Task WeChatDotDoesNotTriggerAlertOrTaskbarOverlay()
