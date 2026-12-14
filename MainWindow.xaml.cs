@@ -442,8 +442,8 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     {
         MaximizeGlyph.Data = Geometry.Parse(
             WindowState == WindowState.Maximized
-                ? "M 7,2 H 11 Q 12,2 12,3 V 8 Q 12,9 11,9 H 10 M 4,5 H 9 Q 10,5 10,6 V 11 Q 10,12 9,12 H 4 Q 3,12 3,11 V 6 Q 3,5 4,5 Z"
-                : "M 4,3 H 10 Q 11,3 11,4 V 10 Q 11,11 10,11 H 4 Q 3,11 3,10 V 4 Q 3,3 4,3 Z");
+                ? "M 3,3 V 2.5 Q 3,1 4.5,1 H 9.5 Q 11,1 11,2.5 V 7.5 Q 11,9 9.5,9 H 9 M 2.5,3 H 7.5 Q 9,3 9,4.5 V 9.5 Q 9,11 7.5,11 H 2.5 Q 1,11 1,9.5 V 4.5 Q 1,3 2.5,3 Z"
+                : "M 2.5,1 H 9.5 Q 11,1 11,2.5 V 9.5 Q 11,11 9.5,11 H 2.5 Q 1,11 1,9.5 V 2.5 Q 1,1 2.5,1 Z");
     }
 
     private async void Window_Loaded(object sender, RoutedEventArgs e) =>

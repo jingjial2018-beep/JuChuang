@@ -135,7 +135,7 @@ public partial class MainWindow
             {
                 TextAlignment = TextAlignment.Left,
                 TextWrapping = TextWrapping.Wrap,
-                FontSize = 13, LineHeight = 20,
+                FontSize = 13.5, LineHeight = 20,
                 Foreground = textBrush
             };
             var bodyLines = bodyText.Split('\n');

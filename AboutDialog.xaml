@@ -28,11 +28,11 @@
         </StackPanel>
         <Border Grid.Row="1" Background="#E4E7EC" Height="1" Margin="0,20,0,18"/>
         <StackPanel Grid.Row="2">
-            <TextBlock x:Name="AboutDescriptionText" TextWrapping="Wrap" LineHeight="23" FontSize="14" Foreground="#344054"
+            <TextBlock x:Name="AboutDescriptionText" TextWrapping="Wrap" LineHeight="23" FontSize="13.5" Foreground="#344054"
                        Text="JNest 是 Windows 本地微信与 WhatsApp 多账号管理工具，支持账号切换、原生窗口恢复和未读消息提醒，简化多账号管理。"/>
             <TextBlock x:Name="AboutPrivacyHeadingText" Text="本地运行与隐私" FontSize="14.5" FontWeight="SemiBold" Foreground="#344054"
                        Margin="0,18,0,6"/>
-            <TextBlock x:Name="AboutPrivacyText" TextWrapping="Wrap" LineHeight="23" FontSize="14" Foreground="#344054"
+            <TextBlock x:Name="AboutPrivacyText" TextWrapping="Wrap" LineHeight="23" FontSize="13.5" Foreground="#344054"
                        Text="JNest 在本机接入微信与 WhatsApp 的桌面窗口，根据客户端显示的未读状态提供提醒，消息收发等操作都在各自的客户端内完成。JNest 不修改原生客户端，不读取聊天正文，也不会将聊天记录或联系人信息上传或同步到云端。"/>
         </StackPanel>
         <Grid Grid.Row="3">
