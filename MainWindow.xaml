@@ -575,13 +575,13 @@
                         <!-- 通铺式嵌入：原生窗口直接铺满整个工作区，不做卡片包装
                              （无留白/无边框/无圆角/无投影）。窗口左右紧贴侧栏与外壳，
                              视觉上作为界面的一部分存在，而非悬浮的独立卡片。 -->
-                        <Grid x:Name="ClientHostFrame" Margin="0,0,8,8">
+                        <Grid x:Name="ClientHostFrame" Margin="0,0,2,2">
                             <controls:ExternalWindowHost x:Name="WindowHost" Visibility="Collapsed" />
                             <!-- 镂空外壳圆角抗锯齿描边：仅在嵌入窗口可见时显示，覆盖 GDI 区域边缘 -->
                             <Border x:Name="HolePunchFrameBorder"
                                     IsHitTestVisible="False"
                                     CornerRadius="8"
-                                    BorderBrush="#D5D9DE"
+                                    BorderBrush="#E2E6EC"
                                     BorderThickness="1"
                                     SnapsToDevicePixels="False"
                                     Panel.ZIndex="10"
@@ -608,7 +608,7 @@
             </Grid>
 
             <Border Grid.Row="2" Background="{StaticResource ChromeSurfaceBrush}"
-                    BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,1,0,0"
+                    BorderBrush="#E8ECF2" BorderThickness="0,1,0,0"
                     CornerRadius="0,0,10,10">
                 <Grid Margin="16,0">
                     <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
