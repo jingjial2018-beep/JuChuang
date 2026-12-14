@@ -42,8 +42,17 @@ public sealed class ExternalWindowHost : HwndHost
     private bool _ownerMinimized;
     private int _modalDialogSuppressionCount;
     private int _zOrderSuppressionCount;
+    private IntPtr _taskbarAnchorHandle;
     private IntPtr _holePunchOwnerTarget;
     private (int OwnerW, int OwnerH, int HoleL, int HoleT, int HoleR, int HoleB, bool Maximized) _lastOwnerHoleKey;
+
+    public void SetTaskbarAnchorHandle(IntPtr anchorHandle)
+        => _taskbarAnchorHandle = anchorHandle;
+
+    private IntPtr GetClientOwnerRoot()
+        => _taskbarAnchorHandle != IntPtr.Zero && NativeMethods.IsWindow(_taskbarAnchorHandle)
+            ? _taskbarAnchorHandle
+            : GetOwnerRoot();
 
     public ExternalWindowHost()
     {
@@ -204,7 +213,7 @@ public sealed class ExternalWindowHost : HwndHost
                 disableMaximize,
                 centerInHost);
 
-            var ownerRoot = GetOwnerRoot();
+            var ownerRoot = GetClientOwnerRoot();
             // Establish ownership before a background client becomes visible.
             // SW_RESTORE activates the window even when later positioning uses NOACTIVATE.
             if (!makeActive && ownerRoot != IntPtr.Zero)
@@ -276,14 +285,15 @@ public sealed class ExternalWindowHost : HwndHost
         }
 
         var ownerRoot = GetOwnerRoot();
+        var clientOwnerRoot = GetClientOwnerRoot();
         foreach (var hostedHandle in _hostedWindows.Keys)
         {
             if (hostedHandle != handle && NativeMethods.IsWindow(hostedHandle))
             {
-                if (ownerRoot != IntPtr.Zero
-                    && NativeMethods.GetWindow(hostedHandle, NativeMethods.GW_OWNER) != ownerRoot)
+                if (clientOwnerRoot != IntPtr.Zero
+                    && NativeMethods.GetWindow(hostedHandle, NativeMethods.GW_OWNER) != clientOwnerRoot)
                 {
-                    NativeMethods.SetWindowLongPtr(hostedHandle, NativeMethods.GWLP_HWNDPARENT, ownerRoot);
+                    NativeMethods.SetWindowLongPtr(hostedHandle, NativeMethods.GWLP_HWNDPARENT, clientOwnerRoot);
                 }
                 ParkWindowOffScreen(hostedHandle);
             }
@@ -379,13 +389,13 @@ public sealed class ExternalWindowHost : HwndHost
         if (minimized)
         {
             RestoreSolidShell();
-            var ownerRoot = GetOwnerRoot();
+            var clientOwnerRoot = GetClientOwnerRoot();
             foreach (var handle in _hostedWindows.Keys)
             {
-                if (ownerRoot != IntPtr.Zero && NativeMethods.IsWindow(handle)
-                    && NativeMethods.GetWindow(handle, NativeMethods.GW_OWNER) != ownerRoot)
+                if (clientOwnerRoot != IntPtr.Zero && NativeMethods.IsWindow(handle)
+                    && NativeMethods.GetWindow(handle, NativeMethods.GW_OWNER) != clientOwnerRoot)
                 {
-                    NativeMethods.SetWindowLongPtr(handle, NativeMethods.GWLP_HWNDPARENT, ownerRoot);
+                    NativeMethods.SetWindowLongPtr(handle, NativeMethods.GWLP_HWNDPARENT, clientOwnerRoot);
                 }
                 ParkWindowOffScreen(handle);
             }
@@ -405,13 +415,13 @@ public sealed class ExternalWindowHost : HwndHost
     public void HideAll()
     {
         RestoreSolidShell();
-        var ownerRoot = GetOwnerRoot();
+        var clientOwnerRoot = GetClientOwnerRoot();
         foreach (var handle in _hostedWindows.Keys)
         {
-            if (ownerRoot != IntPtr.Zero && NativeMethods.IsWindow(handle)
-                && NativeMethods.GetWindow(handle, NativeMethods.GW_OWNER) != ownerRoot)
+            if (clientOwnerRoot != IntPtr.Zero && NativeMethods.IsWindow(handle)
+                && NativeMethods.GetWindow(handle, NativeMethods.GW_OWNER) != clientOwnerRoot)
             {
-                NativeMethods.SetWindowLongPtr(handle, NativeMethods.GWLP_HWNDPARENT, ownerRoot);
+                NativeMethods.SetWindowLongPtr(handle, NativeMethods.GWLP_HWNDPARENT, clientOwnerRoot);
             }
             ParkWindowOffScreen(handle);
         }
@@ -424,13 +434,13 @@ public sealed class ExternalWindowHost : HwndHost
         if (_modalDialogSuppressionCount != 1) return;
 
         RestoreSolidShell();
-        var ownerRoot = GetOwnerRoot();
+        var clientOwnerRoot = GetClientOwnerRoot();
         foreach (var handle in _hostedWindows.Keys)
         {
-            if (ownerRoot != IntPtr.Zero && NativeMethods.IsWindow(handle)
-                && NativeMethods.GetWindow(handle, NativeMethods.GW_OWNER) != ownerRoot)
+            if (clientOwnerRoot != IntPtr.Zero && NativeMethods.IsWindow(handle)
+                && NativeMethods.GetWindow(handle, NativeMethods.GW_OWNER) != clientOwnerRoot)
             {
-                NativeMethods.SetWindowLongPtr(handle, NativeMethods.GWLP_HWNDPARENT, ownerRoot);
+                NativeMethods.SetWindowLongPtr(handle, NativeMethods.GWLP_HWNDPARENT, clientOwnerRoot);
             }
             ParkWindowOffScreen(handle);
         }
@@ -661,13 +671,15 @@ public sealed class ExternalWindowHost : HwndHost
     private bool HasExpectedOwnership(IntPtr handle, bool selected, HostedWindowState state)
     {
         var ownerRoot = GetOwnerRoot();
-        if (ownerRoot == IntPtr.Zero) return false;
+        var clientOwnerRoot = GetClientOwnerRoot();
+        if (ownerRoot == IntPtr.Zero || clientOwnerRoot == IntPtr.Zero) return false;
         if (selected && !_ownerMinimized && _modalDialogSuppressionCount == 0 && !state.CenterInHost)
         {
-            return NativeMethods.GetWindow(handle, NativeMethods.GW_OWNER) == IntPtr.Zero
+            var expectedClientOwner = _taskbarAnchorHandle != IntPtr.Zero ? clientOwnerRoot : IntPtr.Zero;
+            return NativeMethods.GetWindow(handle, NativeMethods.GW_OWNER) == expectedClientOwner
                 && NativeMethods.GetWindow(ownerRoot, NativeMethods.GW_OWNER) == handle;
         }
-        return NativeMethods.GetWindow(handle, NativeMethods.GW_OWNER) == ownerRoot;
+        return NativeMethods.GetWindow(handle, NativeMethods.GW_OWNER) == clientOwnerRoot;
     }
 
     private void RestoreSolidShell()
@@ -680,9 +692,12 @@ public sealed class ExternalWindowHost : HwndHost
             return;
         }
 
-        if (NativeMethods.GetWindow(ownerRoot, NativeMethods.GW_OWNER) != IntPtr.Zero)
+        var solidOwner = _taskbarAnchorHandle != IntPtr.Zero && NativeMethods.IsWindow(_taskbarAnchorHandle)
+            ? _taskbarAnchorHandle
+            : IntPtr.Zero;
+        if (NativeMethods.GetWindow(ownerRoot, NativeMethods.GW_OWNER) != solidOwner)
         {
-            NativeMethods.SetWindowLongPtr(ownerRoot, NativeMethods.GWLP_HWNDPARENT, IntPtr.Zero);
+            NativeMethods.SetWindowLongPtr(ownerRoot, NativeMethods.GWLP_HWNDPARENT, solidOwner);
         }
         if (_holePunchOwnerTarget != IntPtr.Zero || _lastOwnerHoleKey != default)
         {
@@ -702,9 +717,14 @@ public sealed class ExternalWindowHost : HwndHost
             return;
         }
 
-        if (NativeMethods.GetWindow(clientHandle, NativeMethods.GW_OWNER) != IntPtr.Zero)
+        // 3-layer acyclic ownership chain:
+        //   Anchor (GW_OWNER=0, taskbar) <- Client (WS_EX_TOOLWINDOW) <- MainWindow (hole-punch shell)
+        var expectedClientOwner = _taskbarAnchorHandle != IntPtr.Zero && NativeMethods.IsWindow(_taskbarAnchorHandle)
+            ? _taskbarAnchorHandle
+            : IntPtr.Zero;
+        if (NativeMethods.GetWindow(clientHandle, NativeMethods.GW_OWNER) != expectedClientOwner)
         {
-            NativeMethods.SetWindowLongPtr(clientHandle, NativeMethods.GWLP_HWNDPARENT, IntPtr.Zero);
+            NativeMethods.SetWindowLongPtr(clientHandle, NativeMethods.GWLP_HWNDPARENT, expectedClientOwner);
         }
         if (NativeMethods.GetWindow(ownerRoot, NativeMethods.GW_OWNER) != clientHandle)
         {
@@ -856,14 +876,14 @@ public sealed class ExternalWindowHost : HwndHost
         var expectedExStyle = CreateOverlayExtendedStyle(state.ExtendedStyle);
         if (NativeMethods.GetWindowLongPtr(handle, NativeMethods.GWL_EXSTYLE) != expectedExStyle)
             NativeMethods.SetWindowLongPtr(handle, NativeMethods.GWL_EXSTYLE, expectedExStyle);
-        var ownerRoot = GetOwnerRoot();
+        var clientOwnerRoot = GetClientOwnerRoot();
         if (selected && !state.CenterInHost)
         {
             ApplyHolePunchShell(handle);
         }
-        else if (ownerRoot != IntPtr.Zero && NativeMethods.GetWindow(handle, NativeMethods.GW_OWNER) != ownerRoot)
+        else if (clientOwnerRoot != IntPtr.Zero && NativeMethods.GetWindow(handle, NativeMethods.GW_OWNER) != clientOwnerRoot)
         {
-            NativeMethods.SetWindowLongPtr(handle, NativeMethods.GWLP_HWNDPARENT, ownerRoot);
+            NativeMethods.SetWindowLongPtr(handle, NativeMethods.GWLP_HWNDPARENT, clientOwnerRoot);
         }
         if (!selected)
         {

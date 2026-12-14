@@ -34,6 +34,7 @@ public partial class MainWindow
 
     private void Window_SourceInitialized(object? sender, EventArgs e)
     {
+        InitializeTaskbarAnchor();
         EnsureMainWindowTaskbarButton();
         ApplyJNestTaskbarIcon();
         var handle = new WindowInteropHelper(this).Handle;
@@ -397,7 +398,7 @@ public partial class MainWindow
                 SystemSounds.Exclamation.Play();
         }
 
-        var managerHandle = new WindowInteropHelper(this).Handle;
+        var managerHandle = GetTaskbarWindowHandle();
         if (managerHandle == IntPtr.Zero)
         {
             return;
@@ -433,7 +434,7 @@ public partial class MainWindow
         // unread badge detection or the other two notification channels.
         if (!_settings.EnableTaskbarFlash)
         {
-            var handle = new WindowInteropHelper(this).Handle;
+            var handle = GetTaskbarWindowHandle();
             if (handle != IntPtr.Zero)
             {
                 var info = new NativeMethods.FLASHWINFO

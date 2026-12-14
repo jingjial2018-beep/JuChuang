@@ -175,7 +175,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
                 // 只有卡片原本已有提醒时，切换账号才进入“等待截图确认已读”。
                 // 初次选中不能阻止 OCR 把客户端里原本存在的未读角标同步出来。
                 value.PendingClearAfterDetection = value.HasMessageAlert;
-                var managerHandle = new WindowInteropHelper(this).Handle;
+                var managerHandle = GetTaskbarWindowHandle();
                 if (managerHandle != IntPtr.Zero)
                 {
                     var stopInfo = new NativeMethods.FLASHWINFO
@@ -219,6 +219,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         _ = Dispatcher.BeginInvoke(DispatcherPriority.Render, new Action(() =>
         {
             _overlayBoundsUpdatePending = false;
+            SyncTaskbarAnchorBounds();
             WindowHost.UpdateOverlayBounds();
         }));
     }
@@ -463,6 +464,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         DiagnosticLogService.WriteActivityEvent("shutdown-cleanup-start");
         RestoreWeChatLoginPrompts();
         _isClosing = true;
+        CloseTaskbarAnchor();
         // A XAML/constructor startup failure can close this window before its
         // hosted controls and timer fields have been initialized.
         if (WindowHost is null || _scanTimer is null)
@@ -1025,7 +1027,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             var dismissedHandles = _dismissedWindowHandles.ToHashSet();
             var removedDetachedProcesses = _removedDetachedProcesses.ToHashSet();
             var selfTestTargetProcessId = _selfTestTargetProcessId;
-            var managerOwner = new WindowInteropHelper(this).Handle;
+            var managerOwner = GetTaskbarWindowHandle();
             var managedWindows = CaptureManagedDiscoveryWindows();
             var launchTrace = _activeWeChatLaunchTrace;
             var scanResult = await Task.Run(() =>
@@ -1878,7 +1880,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         if (_isClosing || _allExitInProgress) return (0, 0);
 
         var selfTestTargetProcessId = _selfTestTargetProcessId;
-        var managerOwner = new WindowInteropHelper(this).Handle;
+        var managerOwner = GetTaskbarWindowHandle();
         var managedWindows = CaptureManagedDiscoveryWindows();
         var scanResult = await Task.Run(() =>
         {
@@ -2929,7 +2931,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         return false;
     }
 
-    private void Minimize_Click(object sender, RoutedEventArgs e) => WindowState = WindowState.Minimized;
+    private void Minimize_Click(object sender, RoutedEventArgs e) => MinimizeManagerWindow();
 
     private void Maximize_Click(object sender, RoutedEventArgs e) => ToggleMaximize();
 
@@ -2941,6 +2943,11 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         if (_isClosing || _allExitInProgress || _clientExitInProgress) return;
         WindowHost.HandleOwnerWindowStateChanged(true);
         _clockTimer.Stop();
+        if (_taskbarAnchor is not null)
+        {
+            _taskbarAnchor.ShowInTaskbar = false;
+            _taskbarAnchor.Hide();
+        }
         ShowInTaskbar = false;
         Hide();
     }

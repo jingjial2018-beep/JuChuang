@@ -207,10 +207,22 @@ public partial class MainWindow
     private void RestoreManagerWindow()
     {
         if (_trayMenu is not null) _trayMenu.IsOpen = false;
-        ShowInTaskbar = true;
+        if (_taskbarAnchor is not null)
+        {
+            _taskbarAnchor.ShowInTaskbar = true;
+            _taskbarAnchor.Show();
+            if (_taskbarAnchor.WindowState == WindowState.Minimized)
+                _taskbarAnchor.WindowState = WindowState.Normal;
+            _isAnchorMinimized = false;
+        }
+        else
+        {
+            ShowInTaskbar = true;
+        }
         Show();
         if (WindowState == WindowState.Minimized)
             WindowState = WindowState.Normal;
+        SyncTaskbarAnchorBounds();
         WindowHost.HandleOwnerWindowStateChanged(false);
         UpdateLocalClock();
         _clockTimer.Start();
