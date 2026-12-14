@@ -189,6 +189,8 @@
             <Setter Property="Foreground" Value="#98A2B3" />
             <Setter Property="FontSize" Value="15" />
             <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="FocusVisualStyle" Value="{x:Null}" />
             <Setter Property="ToolTip" Value="关闭这个客户端" />
             <Setter Property="Template">
                 <Setter.Value>
@@ -381,7 +383,7 @@
                             </TextBlock>
                             <Button x:Name="SidebarToggleButton" Width="36" Height="36" HorizontalAlignment="Right"
                                     VerticalAlignment="Center" Margin="0,0,10,0" Background="#E4E7EB"
-                                    BorderThickness="0" FocusVisualStyle="{x:Null}" Cursor="Hand" Click="SidebarToggle_Click">
+                                    BorderThickness="0" Focusable="False" FocusVisualStyle="{x:Null}" Cursor="Hand" Click="SidebarToggle_Click">
                                 <Button.Template>
                                     <ControlTemplate TargetType="Button">
                                         <Border x:Name="ToggleCircle" Background="{TemplateBinding Background}" CornerRadius="18">
@@ -644,7 +646,7 @@
                             </Grid>
                         </Viewbox>
                     </Border>
-                    <TextBlock Text="JNest 已锁定" FontSize="27" FontWeight="SemiBold"
+                    <TextBlock Text="JNest 已临时锁定" FontSize="27" FontWeight="SemiBold"
                                Foreground="{StaticResource PrimaryTextBrush}"
                                HorizontalAlignment="Center" Margin="0,20,0,0"/>
                     <TextBlock Text="请输入密码以解锁" FontSize="16"
@@ -737,14 +739,10 @@
                              </Style>
                          </TextBlock.Style>
                      </TextBlock>
-                    <TextBlock Text="微信和 WhatsApp 仍在后台运行"
+                    <TextBlock Text="已接入的客户端仍在后台运行"
                                Foreground="#7A8391" FontSize="14"
-                                HorizontalAlignment="Center" Margin="0,13,0,0"/>
-                    <TextBlock Text="密码仅在本次运行期间有效"
-                               Foreground="#7A8391" FontSize="13"
-                               TextWrapping="NoWrap"
                                HorizontalAlignment="Center" TextAlignment="Center"
-                                Margin="0,5,0,0"/>
+                               Margin="0,14,0,0"/>
                 </StackPanel>
             </Border>
         </Grid>

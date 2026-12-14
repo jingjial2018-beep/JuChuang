@@ -100,7 +100,7 @@ public partial class MainWindow
                 dialog.Close();
             }
         };
-        var root = new DockPanel { Margin = new Thickness(18, 15, 18, 14), LastChildFill = true };
+        var root = new DockPanel { Margin = new Thickness(18, 12, 18, 14), LastChildFill = true };
         dialog.Content = root;
         // Keep the button row visible while long names and translated text scroll.
         var lines = message.Split('\n', 2);
@@ -108,8 +108,8 @@ public partial class MainWindow
         var textGroup = new StackPanel
         {
             HorizontalAlignment = HorizontalAlignment.Center,
-            Width = Math.Min(Math.Max(buttonSpan, isClientConfirmation ? 290 : 324), Math.Max(1, width - 52)),
-            Margin = new Thickness(0, 6, 0, 8)
+            Width = Math.Min(Math.Max(buttonSpan, isClientConfirmation ? 304 : 352), Math.Max(1, width - 44)),
+            Margin = new Thickness(0, 4, 0, 8)
         };
         var textScroll = new ScrollViewer
         {
@@ -119,16 +119,14 @@ public partial class MainWindow
             Focusable = false
         };
         root.Children.Add(textScroll);
-        var titleBrush = new SolidColorBrush(Color.FromRgb(0x17, 0x19, 0x1D));
-        var bodyBrush = new SolidColorBrush(Color.FromRgb(0x59, 0x62, 0x73));
-        var dangerBrush = new SolidColorBrush(Color.FromRgb(0xC5, 0x39, 0x46));
+        var textBrush = new SolidColorBrush(Color.FromRgb(0x17, 0x19, 0x1D));
         textGroup.Children.Add(new TextBlock
         {
             Text = lines[0], TextAlignment = TextAlignment.Left,
             TextWrapping = TextWrapping.Wrap,
             FontSize = 16, FontWeight = FontWeights.SemiBold, LineHeight = 24,
-            Foreground = titleBrush,
-            Margin = new Thickness(0, 0, 0, 8)
+            Foreground = textBrush,
+            Margin = new Thickness(0, 0, 0, 6)
         });
         if (lines.Length > 1)
         {
@@ -137,8 +135,8 @@ public partial class MainWindow
             {
                 TextAlignment = TextAlignment.Left,
                 TextWrapping = TextWrapping.Wrap,
-                FontSize = 13, LineHeight = 21,
-                Foreground = bodyBrush
+                FontSize = 13, LineHeight = 20,
+                Foreground = textBrush
             };
             var bodyLines = bodyText.Split('\n');
             for (var i = 0; i < bodyLines.Length; i++)
@@ -150,17 +148,16 @@ public partial class MainWindow
                 {
                     var prefix = line[..(colonIndex + 1)];
                     var rest = line[(colonIndex + 1)..];
-                    var isDangerPrefix = prefix.Contains("全部退出", StringComparison.Ordinal);
                     bodyBlock.Inlines.Add(new System.Windows.Documents.Run(prefix)
                     {
                         FontWeight = FontWeights.SemiBold,
-                        Foreground = isDangerPrefix ? dangerBrush : titleBrush
+                        Foreground = textBrush
                     });
-                    bodyBlock.Inlines.Add(new System.Windows.Documents.Run(rest) { Foreground = bodyBrush });
+                    bodyBlock.Inlines.Add(new System.Windows.Documents.Run(rest) { Foreground = textBrush });
                 }
                 else
                 {
-                    bodyBlock.Inlines.Add(new System.Windows.Documents.Run(line));
+                    bodyBlock.Inlines.Add(new System.Windows.Documents.Run(line) { Foreground = textBrush });
                 }
             }
             textGroup.Children.Add(bodyBlock);

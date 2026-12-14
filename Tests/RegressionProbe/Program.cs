@@ -730,8 +730,8 @@ internal static class Program
             var privacy = (TextBlock)Field(dialog, "AboutPrivacyText")!;
             var platform = (TextBlock)Field(dialog, "WindowsPlatformText")!;
             var confirm = (Button)Field(dialog, "AboutConfirmButton")!;
-            const string expectedDescription = "JNest 是 Windows 本地多账号窗口管理工具，统一管理微信与 WhatsApp 桌面客户端，支持账号切换、窗口恢复和未读提醒，简化多账号管理。";
-            const string expectedPrivacy = "JNest 在本机接入和管理微信、WhatsApp 的桌面窗口，并根据客户端显示的未读状态提供提醒，消息收发等操作都在各自的客户端内完成。JNest 不修改原生客户端，不读取聊天正文，也不会将聊天记录或联系人信息上传或同步到云端。";
+            const string expectedDescription = "JNest 是 Windows 本地微信与 WhatsApp 多账号管理工具，支持账号切换、原生窗口恢复和未读消息提醒，简化多账号管理。";
+            const string expectedPrivacy = "JNest 在本机接入微信与 WhatsApp 的桌面窗口，根据客户端显示的未读状态提供提醒，消息收发等操作都在各自的客户端内完成。JNest 不修改原生客户端，不读取聊天正文，也不会将聊天记录或联系人信息上传或同步到云端。";
             Assert(description.Text == expectedDescription, "About product description does not match the approved copy");
             Assert(heading.Text == "本地运行与隐私", "About privacy heading changed");
             Assert(privacy.Text == expectedPrivacy, "About privacy copy does not match the approved copy");
