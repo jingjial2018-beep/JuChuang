@@ -13,10 +13,213 @@ public partial class MainWindow
     private static readonly ImageSource UnreadTaskbarOverlay = CreateUnreadTaskbarOverlay();
     private System.Drawing.Icon? _taskbarIconSmall;
     private System.Drawing.Icon? _taskbarIconLarge;
+    private Window? _taskbarAnchor;
+    private IntPtr _taskbarAnchorHandle;
+    private bool _anchorClosingByHost;
+    private bool _isAnchorMinimized;
+
+    private bool IsManagerMinimizedOrHidden
+        => _isAnchorMinimized || WindowState == WindowState.Minimized || !IsVisible;
+
+    private IntPtr GetTaskbarWindowHandle()
+        => _taskbarAnchorHandle != IntPtr.Zero
+            ? _taskbarAnchorHandle
+            : new WindowInteropHelper(this).Handle;
+
+    private void InitializeTaskbarAnchor()
+    {
+        if (_taskbarAnchor is not null || _isClosing) return;
+
+        var anchor = new Window
+        {
+            Title = "JNest",
+            Icon = Icon,
+            WindowStyle = WindowStyle.None,
+            ResizeMode = ResizeMode.CanMinimize,
+            ShowInTaskbar = true,
+            ShowActivated = false,
+            WindowStartupLocation = WindowStartupLocation.Manual,
+            Background = TryFindResource("UnifiedWorkspaceBrush") as Brush ?? Brushes.WhiteSmoke,
+            Left = Left,
+            Top = Top,
+            Width = ActualWidth > 0 ? ActualWidth : Width,
+            Height = ActualHeight > 0 ? ActualHeight : Height,
+            TaskbarItemInfo = new TaskbarItemInfo()
+        };
+
+        anchor.SourceInitialized += (_, _) =>
+        {
+            _taskbarAnchorHandle = new WindowInteropHelper(anchor).Handle;
+            if (_taskbarAnchorHandle == IntPtr.Zero) return;
+            EnsureTaskbarButtonStyle(_taskbarAnchorHandle);
+            ApplyJNestTaskbarIconTo(_taskbarAnchorHandle);
+            var preference = NativeMethods.DWMWCP_ROUND;
+            NativeMethods.DwmSetWindowAttribute(
+                _taskbarAnchorHandle,
+                NativeMethods.DWMWA_WINDOW_CORNER_PREFERENCE,
+                ref preference,
+                sizeof(int));
+        };
+
+        anchor.StateChanged += (_, _) => HandleTaskbarAnchorStateChanged();
+        anchor.Activated += (_, _) =>
+        {
+            if (_isClosing || _isAnchorMinimized || !IsVisible) return;
+            if (IsJNestProtected)
+            {
+                Activate();
+                LockPasswordInput.Focus();
+                return;
+            }
+            if (GetTopmostHostedModal() is not null)
+            {
+                RestoreHostedModalFromUserClick();
+                return;
+            }
+            WindowHost.EnsureShellAboveClient();
+            TriggerForegroundBadgeCalibration();
+            if (SelectedEntry is { IsAttached: true })
+                WindowHost.ActivateCurrentWindow();
+            else
+                Activate();
+        };
+        anchor.Closing += (_, e) =>
+        {
+            if (_anchorClosingByHost || _isClosing) return;
+            e.Cancel = true;
+            _ = Dispatcher.BeginInvoke(new Action(Close));
+        };
+
+        _taskbarAnchor = anchor;
+        anchor.Show();
+        _taskbarAnchorHandle = new WindowInteropHelper(anchor).Handle;
+        if (_taskbarAnchorHandle == IntPtr.Zero) return;
+
+        // Keep MainWindow out of the taskbar; Anchor is the sole stable taskbar button.
+        ShowInTaskbar = false;
+        var shellHandle = new WindowInteropHelper(this).Handle;
+        if (shellHandle != IntPtr.Zero)
+        {
+            long exStyle = NativeMethods.GetWindowLongPtr(shellHandle, NativeMethods.GWL_EXSTYLE).ToInt64();
+            long desired = (exStyle | NativeMethods.WS_EX_TOOLWINDOW) & ~NativeMethods.WS_EX_APPWINDOW;
+            if (desired != exStyle)
+            {
+                NativeMethods.SetWindowLongPtr(shellHandle, NativeMethods.GWL_EXSTYLE, new IntPtr(desired));
+                NativeMethods.SetWindowPos(shellHandle, IntPtr.Zero, 0, 0, 0, 0,
+                    NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE
+                    | NativeMethods.SWP_NOZORDER | NativeMethods.SWP_NOACTIVATE
+                    | NativeMethods.SWP_FRAMECHANGED);
+            }
+            NativeMethods.SetWindowLongPtr(shellHandle, NativeMethods.GWLP_HWNDPARENT, _taskbarAnchorHandle);
+        }
+
+        WindowHost.SetTaskbarAnchorHandle(_taskbarAnchorHandle);
+        SyncTaskbarAnchorBounds(ignoreVisibility: true);
+        UpdateTaskbarUnreadOverlay();
+    }
+
+    private void HandleTaskbarAnchorStateChanged()
+    {
+        if (_taskbarAnchor is null || _isClosing) return;
+        if (_taskbarAnchor.WindowState == WindowState.Maximized)
+        {
+            _taskbarAnchor.WindowState = WindowState.Normal;
+        }
+        var isMinimized = _taskbarAnchor.WindowState == WindowState.Minimized;
+        if (isMinimized == _isAnchorMinimized) return;
+        _isAnchorMinimized = isMinimized;
+
+        if (isMinimized)
+        {
+            _clockTimer.Stop();
+            WindowHost.HandleOwnerWindowStateChanged(true);
+            Hide();
+            RefreshViewedBadgeEntry();
+            return;
+        }
+
+        Show();
+        SyncTaskbarAnchorBounds();
+        WindowHost.HandleOwnerWindowStateChanged(false);
+        UpdateLocalClock();
+        _clockTimer.Start();
+        RefreshViewedBadgeEntry();
+        _ = Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.ContextIdle, new Action(() =>
+        {
+            if (_isClosing || _isAnchorMinimized) return;
+            SyncTaskbarAnchorBounds();
+            WindowHost.UpdateOverlayBounds();
+            if (_windowsUnlockRecoveryPending) QueueWindowsSessionUnlockRecovery();
+            if (IsJNestProtected)
+            {
+                Activate();
+                LockPasswordInput.Focus();
+            }
+            else if (GetTopmostHostedModal() is not null)
+            {
+                RestoreHostedModalFromUserClick();
+            }
+            else if (!_isTitleBarInteraction && !_exitChoicePending)
+            {
+                WindowHost.ActivateCurrentWindow();
+            }
+        }));
+    }
+
+    private void SyncTaskbarAnchorBounds(bool ignoreVisibility = false)
+    {
+        if (_taskbarAnchor is null || _taskbarAnchorHandle == IntPtr.Zero
+            || _isAnchorMinimized || (!ignoreVisibility && !IsVisible))
+        {
+            return;
+        }
+        var shellHandle = new WindowInteropHelper(this).Handle;
+        if (shellHandle == IntPtr.Zero || !NativeMethods.GetWindowRect(shellHandle, out var rect))
+        {
+            return;
+        }
+        NativeMethods.SetWindowPos(
+            _taskbarAnchorHandle,
+            IntPtr.Zero,
+            rect.Left,
+            rect.Top,
+            rect.Width,
+            rect.Height,
+            NativeMethods.SWP_NOZORDER | NativeMethods.SWP_NOACTIVATE);
+    }
+
+    private void MinimizeManagerWindow()
+    {
+        if (_taskbarAnchor is not null)
+        {
+            _taskbarAnchor.WindowState = WindowState.Minimized;
+            return;
+        }
+        WindowState = WindowState.Minimized;
+    }
+
+    private void CloseTaskbarAnchor()
+    {
+        if (_taskbarAnchor is null) return;
+        _anchorClosingByHost = true;
+        try
+        {
+            _taskbarAnchor.Close();
+        }
+        catch
+        {
+            // Ignore shutdown races when closing the anchor window.
+        }
+        _taskbarAnchor = null;
+        _taskbarAnchorHandle = IntPtr.Zero;
+    }
 
     // Explicitly apply the same embedded app.ico to both native taskbar icon sizes.
     // Keep icon objects alive: WM_SETICON does not take ownership of their handles.
     private void ApplyJNestTaskbarIcon()
+        => ApplyJNestTaskbarIconTo(GetTaskbarWindowHandle());
+
+    private void ApplyJNestTaskbarIconTo(IntPtr hwnd)
     {
         if (_taskbarIconSmall is null || _taskbarIconLarge is null)
         {
@@ -42,7 +245,6 @@ public partial class MainWindow
             }
         }
 
-        var hwnd = new WindowInteropHelper(this).Handle;
         if (hwnd == IntPtr.Zero) return;
         NativeMethods.SendMessage(hwnd, NativeMethods.WM_SETICON,
             new IntPtr(NativeMethods.ICON_SMALL), _taskbarIconSmall.Handle);
@@ -58,13 +260,27 @@ public partial class MainWindow
         _taskbarIconLarge = null;
     }
 
-    // Keep the JNest main HWND visible to the Windows taskbar independently of hosted clients.
+    // Keep the taskbar owner HWND visible to the Windows taskbar independently of hosted clients.
     private void EnsureMainWindowTaskbarButton()
     {
         if (_isClosing) return;
+        if (_taskbarAnchor is not null && _taskbarAnchorHandle != IntPtr.Zero)
+        {
+            _taskbarAnchor.ShowInTaskbar = true;
+            EnsureTaskbarButtonStyle(_taskbarAnchorHandle);
+            return;
+        }
+
         ShowInTaskbar = true;
         var handle = new WindowInteropHelper(this).Handle;
-        if (handle == IntPtr.Zero) return;
+        if (handle != IntPtr.Zero)
+        {
+            EnsureTaskbarButtonStyle(handle);
+        }
+    }
+
+    private static void EnsureTaskbarButtonStyle(IntPtr handle)
+    {
         long exStyle = NativeMethods.GetWindowLongPtr(handle, NativeMethods.GWL_EXSTYLE).ToInt64();
         long desired = (exStyle | NativeMethods.WS_EX_APPWINDOW) & ~NativeMethods.WS_EX_TOOLWINDOW;
         if (desired == exStyle) return;
@@ -79,9 +295,11 @@ public partial class MainWindow
     {
         if (_isClosing) return;
 
-        TaskbarItemInfo ??= new TaskbarItemInfo();
-        TaskbarItemInfo.Overlay = Entries.Any(entry =>
-            entry.AlertDisplayMode != AlertDisplayMode.None)
+        var target = _taskbarAnchor ?? this;
+        target.TaskbarItemInfo ??= new TaskbarItemInfo();
+        target.TaskbarItemInfo.Overlay = Entries.Any(entry =>
+            entry.AlertDisplayMode == AlertDisplayMode.Count
+            || (entry.Kind != ClientKind.WeChat && entry.AlertDisplayMode == AlertDisplayMode.Dot))
             ? UnreadTaskbarOverlay : null;
     }
 
@@ -97,4 +315,3 @@ public partial class MainWindow
         return image;
     }
 }
-

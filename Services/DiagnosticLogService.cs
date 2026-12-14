@@ -22,6 +22,7 @@ public static class DiagnosticLogService
     private static readonly bool DetailedTraceEnabled =
         string.Equals(Environment.GetEnvironmentVariable("JNEST_DIAGNOSTIC_DETAIL"), "1", StringComparison.Ordinal);
     internal static bool IsDetailedTraceEnabled => DetailedTraceEnabled;
+    private static readonly byte[] SessionTokenKey = RandomNumberGenerator.GetBytes(32);
     private const int MaximumDetailLength = 600;
     private sealed record RmSnapshot(int Generation, string Status, string Code, string Token, string Detail);
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<int, RmSnapshot> RmSnapshots = new();
@@ -58,7 +59,7 @@ public static class DiagnosticLogService
     {
         try
         {
-            var line = $"{DateTime.UtcNow:O}\t{Sanitize(eventName)}\tpid={processId}{Environment.NewLine}";
+            var line = $"{DateTime.UtcNow:O}\t{Sanitize(RedactDetail(eventName, null))}\tpid={processId}{Environment.NewLine}";
             AppendLine(line);
         }
         catch
@@ -69,7 +70,7 @@ public static class DiagnosticLogService
 
     /// <summary>
     /// 记录后台任务/异步入口中被兜底捕获的异常。只写异常类型、HRESULT、出错方法和
-    /// 已遮蔽用户目录的消息，不含堆栈全文，也不含任何聊天内容。
+    /// 已遮蔽用户目录的消息，默认不含堆栈全文，也不含任何聊天内容。
     /// </summary>
     public static void WriteErrorEvent(string source, Exception exception)
     {
@@ -78,19 +79,23 @@ public static class DiagnosticLogService
             // Repeated identical native failures can otherwise fill disk and
             // spend substantial time on synchronous file I/O. Always record
             // the first occurrence, then bound identical bursts for 30 seconds.
-            var fingerprint = $"{source}|{exception.GetType().FullName}|{exception.HResult}|{Sanitize(RedactDetail(exception.Message, null))}";
+            var redactedMessage = RedactDetail(exception.Message, null);
+            var fingerprint = $"{source}|{exception.GetType().FullName}|{exception.HResult}|{Sanitize(redactedMessage)}";
             if (!ErrorGate.ShouldLog(fingerprint, DateTime.UtcNow)) return;
             var site = exception.TargetSite is { } method
                 ? $"{method.DeclaringType?.Name}.{method.Name}"
                 : null;
+            var stackSuffix = DetailedTraceEnabled
+                ? $"\tstack={Sanitize(RedactDetail(exception.StackTrace, null), MaximumStackLength)}"
+                : string.Empty;
             var line =
                 $"{DateTime.UtcNow:O}\tbackground-error" +
                 $"\tsource={Sanitize(source)}" +
                 $"\ttype={Sanitize(exception.GetType().Name)}" +
                 $"\thresult=0x{exception.HResult:X8}" +
                 $"\tsite={Sanitize(site)}" +
-                $"\tdetail={Sanitize(RedactDetail(exception.Message, null))}" +
-                $"\tstack={Sanitize(RedactDetail(exception.StackTrace, null), MaximumStackLength)}" +
+                $"\tdetail={Sanitize(redactedMessage)}" +
+                stackSuffix +
                 Environment.NewLine;
             AppendLine(line);
         }
@@ -158,7 +163,7 @@ public static class DiagnosticLogService
             builder.AppendLine($"RmOwnershipStatus: {rm.Status}");
             builder.AppendLine($"RmMatchedAccountToken: {rm.Token}");
             builder.AppendLine($"RmDiagnosticCode: {rm.Code}");
-            builder.AppendLine($"RmDiagnosticDetail: {Sanitize(rm.Detail)}");
+            builder.AppendLine($"RmDiagnosticDetail: {Sanitize(RedactDetail(rm.Detail, entry.AccountId))}");
         }
         else
         {
@@ -185,7 +190,7 @@ public static class DiagnosticLogService
 
         try
         {
-            var hash = SHA256.HashData(Encoding.UTF8.GetBytes(value.Trim()));
+            var hash = HMACSHA256.HashData(SessionTokenKey, Encoding.UTF8.GetBytes(value.Trim()));
             return Convert.ToHexString(hash.AsSpan(0, 6)).ToLowerInvariant();
         }
         catch
@@ -214,11 +219,17 @@ public static class DiagnosticLogService
             }
 
             // 诊断信息有时来自数据库/客户端保存的旧路径，不一定属于当前 Windows
-            // 登录用户。统一遮掉任意 C:\\Users\\<name> 前缀，避免复制或日志中泄露用户名。
+            // 登录用户。统一遮掉任意 C:\Users\<name> 或正斜杠形式前缀，避免泄露用户名。
             redacted = Regex.Replace(
                 redacted,
-                @"(?i)[A-Z]:\\Users\\[^\\\r\n]+",
+                @"(?i)[A-Z]:[\\/]Users[\\/][^\\/\r\n]+",
                 "%USERPROFILE%");
+
+            // 遮蔽微信数据目录下的账号子目录名（兼容非 wxid_ 开头的自定义微信号）。
+            redacted = Regex.Replace(
+                redacted,
+                @"(?i)(xwechat_files|WeChat Files)([\\/])(?!all_users\b|Applet\b|WMPF\b)([^\\/\r\n]+)",
+                "$1$2<account>");
 
             if (!string.IsNullOrWhiteSpace(Environment.UserName))
             {

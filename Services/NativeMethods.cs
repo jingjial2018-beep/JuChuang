@@ -55,6 +55,7 @@ internal static class NativeMethods
     internal const uint SWP_NOACTIVATE = 0x0010;
     internal const uint SWP_FRAMECHANGED = 0x0020;
     internal const uint SWP_SHOWWINDOW = 0x0040;
+    internal const uint SWP_ASYNCWINDOWPOS = 0x4000;
 
     internal const uint GW_HWNDPREV = 3;
     internal const uint GW_OWNER = 4;
@@ -68,7 +69,9 @@ internal static class NativeMethods
     internal const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
     internal const int DWMWA_BORDER_COLOR = 34;
     internal const int DWMWA_CAPTION_COLOR = 35;
+    internal const int DWMWCP_DONOTROUND = 1;
     internal const int DWMWCP_ROUND = 2;
+    internal const int RGN_DIFF = 4;
     internal const int DWMNCRP_USEWINDOWSTYLE = 0;
     internal const int DwmColorDefault = unchecked((int)0xFFFFFFFF);
     // v0.2.1 forced #E1E1E6. Treat that value as a legacy override and return
@@ -87,6 +90,7 @@ internal static class NativeMethods
     internal const int WA_ACTIVE = 1;
     internal const uint EVENT_SYSTEM_MOVESIZESTART = 0x000A;
     internal const uint EVENT_SYSTEM_MOVESIZEEND = 0x000B;
+    internal const uint EVENT_OBJECT_SHOW = 0x8002;
     internal const uint EVENT_OBJECT_LOCATIONCHANGE = 0x800B;
     internal const uint EVENT_OBJECT_STATECHANGE = 0x800A;
     internal const uint EVENT_SYSTEM_FOREGROUND = 0x0003;
@@ -175,9 +179,27 @@ internal static class NativeMethods
     [DllImport("user32.dll")]
     internal static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint dwFlags);
 
+    [DllImport("user32.dll")]
+    internal static extern IntPtr MonitorFromPoint(POINT pt, uint dwFlags);
+
     [DllImport("user32.dll", CharSet = CharSet.Auto)]
     [return: MarshalAs(UnmanagedType.Bool)]
     internal static extern bool GetMonitorInfo(IntPtr hMonitor, ref MONITORINFO lpmi);
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct WINDOWPLACEMENT
+    {
+        internal int length;
+        internal int flags;
+        internal int showCmd;
+        internal POINT ptMinPosition;
+        internal POINT ptMaxPosition;
+        internal RECT rcNormalPosition;
+    }
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool GetWindowPlacement(IntPtr hWnd, ref WINDOWPLACEMENT lpwndpl);
 
     // PrintWindow 标志：强制从硬件加速（DirectUI/WebView）窗口回读完整内容。
     // 微信 4.x（Qt）与 WhatsApp（WebView2）的自绘窗口若不带此标志会截到黑屏。
@@ -224,7 +246,7 @@ internal static class NativeMethods
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     internal static extern int GetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
 
-    [DllImport("user32.dll")]
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     internal static extern int GetWindowTextLength(IntPtr hWnd);
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
@@ -285,6 +307,10 @@ internal static class NativeMethods
 
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool ShowWindowAsync(IntPtr hWnd, int nCmdShow);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
     internal static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);
 
     [DllImport("user32.dll")]
@@ -328,6 +354,9 @@ internal static class NativeMethods
         int top,
         int right,
         int bottom);
+
+    [DllImport("gdi32.dll", SetLastError = true)]
+    internal static extern int CombineRgn(IntPtr hrgnDest, IntPtr hrgnSrc1, IntPtr hrgnSrc2, int fnCombineMode);
 
     [DllImport("gdi32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
@@ -406,6 +435,34 @@ internal static class NativeMethods
 
     [DllImport("kernel32.dll")]
     internal static extern uint GetCurrentThreadId();
+
+    internal const uint PROCESS_TERMINATE = 0x0001;
+    internal const uint PROCESS_SYNCHRONIZE = 0x00100000;
+    internal const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
+    internal const uint STILL_ACTIVE = 259;
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    internal static extern IntPtr OpenProcess(uint dwDesiredAccess, [MarshalAs(UnmanagedType.Bool)] bool bInheritHandle, int dwProcessId);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool CloseHandle(IntPtr hObject);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool GetProcessTimes(IntPtr hProcess, out long creationTime, out long exitTime, out long kernelTime, out long userTime);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool GetExitCodeProcess(IntPtr hProcess, out uint lpExitCode);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool TerminateProcess(IntPtr hProcess, uint uExitCode);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool QueryFullProcessImageName(IntPtr hProcess, uint dwFlags, StringBuilder lpExeName, ref int lpdwSize);
 
     [DllImport("dwmapi.dll")]
     internal static extern int DwmSetWindowAttribute(
@@ -487,6 +544,12 @@ internal static class NativeMethods
             nonClientPolicy,
             hasTransitionsDisabled,
             transitionsDisabled);
+    }
+
+    internal static void ApplySquareCornersForHolePunch(IntPtr hWnd)
+    {
+        var cornerPreference = DWMWCP_DONOTROUND;
+        DwmSetWindowAttribute(hWnd, DWMWA_WINDOW_CORNER_PREFERENCE, ref cornerPreference, sizeof(int));
     }
 
     internal static void ApplyNativeChromeState(IntPtr hWnd, DwmChromeState state)

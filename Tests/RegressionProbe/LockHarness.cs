@@ -9,6 +9,7 @@ namespace JuChuang;
 public partial class MainWindow
 {
     public readonly ReviewHost WindowHost = new();
+    public readonly Grid WorkspaceContentGrid = new();
     public readonly Border LockOverlay = new();
     public readonly Button MainMenuButton = new();
     public readonly PasswordBox LockPasswordInput = new();
@@ -19,6 +20,7 @@ public partial class MainWindow
     public ClientWindowEntry? SelectedEntry;
     private bool _isClosing => false;
     public System.Windows.WindowState WindowState { get; set; }
+    private bool IsManagerMinimizedOrHidden => WindowState == WindowState.Minimized;
     public readonly TaskCompletionSource ScanEntered = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public readonly TaskCompletionSource ScanCompletion = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public bool ProtectedForReview => IsJNestProtected;

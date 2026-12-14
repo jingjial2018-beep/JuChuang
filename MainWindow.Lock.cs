@@ -8,8 +8,6 @@ namespace JuChuang;
 public partial class MainWindow
 {
     private readonly JNestLockState _lockState = new();
-    private int _lockFailedAttempts;
-    private DateTime _lockRetryAfterUtc;
     private bool IsJNestProtected => _lockState.IsProtected;
     private bool _lockHostSuspended;
     private bool _unlockInProgress;
@@ -29,7 +27,7 @@ public partial class MainWindow
         // Wait until the desktop and the WPF host have resumed their layout.
         await Task.Delay(350);
         if (_isClosing || generation != _windowsUnlockRecoveryGeneration
-            || IsJNestProtected || WindowState == WindowState.Minimized
+            || IsJNestProtected || IsManagerMinimizedOrHidden
             || SelectedEntry is not { IsAttached: true } entry) return;
 
         _windowsUnlockRecoveryPending = false;
@@ -39,7 +37,7 @@ public partial class MainWindow
         // Let the client repaint its own content after the region/frame update.
         await Task.Delay(900);
         if (_isClosing || generation != _windowsUnlockRecoveryGeneration
-            || IsJNestProtected || WindowState == WindowState.Minimized
+            || IsJNestProtected || IsManagerMinimizedOrHidden
             || !ReferenceEquals(entry, SelectedEntry) || !entry.IsAttached) return;
         WindowHost.RefreshHostedWindow(entry.Handle);
     }
@@ -111,6 +109,7 @@ public partial class MainWindow
         // not remove its airspace, so it can still cover WPF unlock controls.
         // Hide the host itself before showing the lock surface.
         WindowHost.Visibility = Visibility.Collapsed;
+        WorkspaceContentGrid.IsEnabled = false;
         LockOverlay.Visibility = Visibility.Visible;
         MainMenuButton.IsEnabled = false;
         LockPasswordInput.Clear();
@@ -141,7 +140,7 @@ public partial class MainWindow
     private async Task TryUnlockAsync()
     {
         if (_unlockInProgress || _lockState.Current != JNestLockState.Phase.Locked) return;
-        if (DateTime.UtcNow < _lockRetryAfterUtc)
+        if (LockCredentialService.IsRateLimited())
         {
             LockErrorText.Text = "尝试过于频繁，请稍后再试。";
             return;
@@ -168,10 +167,10 @@ public partial class MainWindow
     {
         var candidate = LockPasswordInput.Password;
         LockPasswordInput.Clear();
-        bool authenticated;
+        LockCredentialService.VerifyOutcome outcome;
         try
         {
-            authenticated = await Task.Run(() => LockCredentialService.Verify(candidate));
+            outcome = await Task.Run(() => LockCredentialService.VerifyWithRateLimit(candidate));
         }
         catch (Exception exception)
         {
@@ -181,19 +180,14 @@ public partial class MainWindow
             return;
         }
 
-        if (!authenticated)
+        if (outcome != LockCredentialService.VerifyOutcome.Succeeded)
         {
-            _lockFailedAttempts++;
-            if (_lockFailedAttempts >= 5)
+            LockErrorText.Text = outcome switch
             {
-                _lockRetryAfterUtc = DateTime.UtcNow.AddSeconds(30);
-                _lockFailedAttempts = 0;
-                LockErrorText.Text = "密码错误次数过多，请 30 秒后重试。";
-            }
-            else
-            {
-                LockErrorText.Text = "密码不正确，请重试。";
-            }
+                LockCredentialService.VerifyOutcome.CooldownTriggered => "密码错误次数过多，请 30 秒后重试。",
+                LockCredentialService.VerifyOutcome.RateLimited => "尝试过于频繁，请稍后再试。",
+                _ => "密码不正确，请重试。"
+            };
             LockPasswordInput.Focus();
             return;
         }
@@ -206,14 +200,13 @@ public partial class MainWindow
             // windows remain parked until the layout and selection are ready.
             _lockState.UnlockCompleted();
             LockOverlay.Visibility = Visibility.Collapsed;
+            WorkspaceContentGrid.IsEnabled = true;
             MainMenuButton.IsEnabled = true;
             // Restore the selected WPF workspace (including HwndHost visibility)
             // before allowing the parked native client to reappear.
             ShowSelectedEntry();
             ResumeHostedWindowsAfterLock();
             if (_windowsUnlockRecoveryPending) QueueWindowsSessionUnlockRecovery();
-            _lockFailedAttempts = 0;
-            _lockRetryAfterUtc = DateTime.MinValue;
 
             await TryScanAndAttachAsync();
             // The menu is available while scanning. A later lock owns its own state

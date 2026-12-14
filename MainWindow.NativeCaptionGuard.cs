@@ -55,20 +55,42 @@ public partial class MainWindow
     private IntPtr _captionMouseHook;
     private IntPtr _guardedClient;
     private IntPtr _guardedOwner;
+    private IntPtr _managerRootHwnd;
     private IntPtr _modalGuardDialogHwnd = IntPtr.Zero;
     private Window? _modalRootDialog;
+    private readonly List<(Window Dialog, IntPtr Hwnd)> _modalGuardStack = [];
     private bool _modalActivationQueued;
 
     private void BeginModalInputGuard(Window dialog)
     {
         StartNativeCaptionGuard();
+        _managerRootHwnd = new WindowInteropHelper(this).Handle;
+        var hwnd = new WindowInteropHelper(dialog).Handle;
+        _modalGuardStack.RemoveAll(item => ReferenceEquals(item.Dialog, dialog));
+        _modalGuardStack.Add((dialog, hwnd));
         _modalRootDialog = dialog;
-        _modalGuardDialogHwnd = new WindowInteropHelper(dialog).Handle;
-        ReconnectDiagnostics.Start();
+        _modalGuardDialogHwnd = hwnd;
     }
 
-    private void EndModalInputGuard()
+    private void EndModalInputGuard(Window? dialog = null)
     {
+        if (dialog is null)
+        {
+            _modalGuardStack.Clear();
+        }
+        else
+        {
+            _modalGuardStack.RemoveAll(item => ReferenceEquals(item.Dialog, dialog));
+        }
+
+        if (_modalGuardStack.Count > 0)
+        {
+            var top = _modalGuardStack[^1];
+            _modalRootDialog = top.Dialog;
+            _modalGuardDialogHwnd = top.Hwnd;
+            return;
+        }
+
         DisposeModalClickShield();
         _modalRootDialog = null;
         _modalGuardDialogHwnd = IntPtr.Zero;
@@ -105,7 +127,7 @@ public partial class MainWindow
             try
             {
                 var dialog = GetTopmostHostedModal();
-                if (dialog is null || _isClosing || WindowState == WindowState.Minimized) return;
+                if (dialog is null || _isClosing || IsManagerMinimizedOrHidden) return;
                 var dialogHwnd = new WindowInteropHelper(dialog).Handle;
                 var ownerHwnd = new WindowInteropHelper(this).Handle;
                 if (dialogHwnd == IntPtr.Zero || ownerHwnd == IntPtr.Zero
@@ -273,14 +295,14 @@ public partial class MainWindow
                 var target = NativeMethods.WindowFromPoint(new NativeMethods.POINT { X = point.X, Y = point.Y });
                 var root = target == IntPtr.Zero ? IntPtr.Zero
                     : NativeMethods.GetAncestor(target, NativeMethods.GA_ROOT);
-                var managerRoot = new WindowInteropHelper(this).Handle;
+                var managerRoot = _managerRootHwnd != IntPtr.Zero ? _managerRootHwnd : _guardedOwner;
                 // A physical click may target a child HWND of an attached client.
                 // The root may also be the manager's disabled owner, depending
                 // on native hit-test behavior during ShowDialog.
                 var isHostedTarget = WindowHost.IsHostedWindow(root)
                     || WindowHost.IsHostedWindow(target);
-                var isManagerTarget = root == managerRoot;
-                var isShieldTarget = root == _modalClickShieldHwnd;
+                var isManagerTarget = managerRoot != IntPtr.Zero && root == managerRoot;
+                var isShieldTarget = _modalClickShieldHwnd != IntPtr.Zero && root == _modalClickShieldHwnd;
                 if (ReconnectDiagnostics.Active && IsModalActivationButtonDown(command)
                     && (isHostedTarget || isManagerTarget || isShieldTarget))
                     QueueNativeHookDiagnostic(() => $"modal-click-before msg=0x{command:X} point={point.X},{point.Y} hit=0x{target.ToInt64():X} root=0x{root.ToInt64():X} {ModalClickSnapshot()}", mouse: true);
@@ -289,34 +311,17 @@ public partial class MainWindow
                 // Beta.2 only checked IsHostedWindow(root), missing that path.
                 if (isHostedTarget || isManagerTarget)
                 {
-                    var current = GetTopmostHostedModal();
-                    var currentHwnd = current is null
-                        ? IntPtr.Zero : new WindowInteropHelper(current).Handle;
+                    var currentHwnd = _modalGuardDialogHwnd;
                     if (WindowActivityPolicy.ShouldRestoreModalFromHostedClick(
-                            modalAvailable: currentHwnd != IntPtr.Zero,
+                            modalAvailable: currentHwnd != IntPtr.Zero && NativeMethods.IsWindow(currentHwnd),
                             isHostedTarget: isHostedTarget,
                             isButtonDown: IsModalActivationButtonDown(command),
                             isAlreadyForeground: NativeMethods.GetForegroundWindow() == currentHwnd,
                             isManagerTarget: isManagerTarget))
                     {
-                        // In the shield's absence, do this while the genuine
-                        // user gesture is being processed. Deferring *all*
-                        // activation until after swallowing the click loses the
-                        // normal Windows foreground opportunity.
-                        // If another window got above the shield, this click
-                        // cannot safely pass to the chat. Repair the owned
-                        // surface in response to this user gesture and try to
-                        // activate it before consuming the native click.
-                        var shieldActivated = false;
-                        if (_modalClickShieldHwnd != IntPtr.Zero
-                            && NativeMethods.IsWindow(_modalClickShieldHwnd))
-                        {
-                            RaiseShieldWithinModalGroup();
-                            shieldActivated = NativeMethods.SetForegroundWindow(_modalClickShieldHwnd);
-                        }
-                        var direct = NativeMethods.SetForegroundWindow(currentHwnd);
-                        if (ReconnectDiagnostics.Active)
-                            QueueNativeHookDiagnostic(() => $"modal-direct-click shieldActivate={shieldActivated} dialogActivate={direct} dialog=0x{currentHwnd.ToInt64():X} {ModalClickSnapshot()}");
+                        // Keep WH_MOUSE_LL strictly fast: never perform disk I/O,
+                        // Z-order walks, or WPF tree inspection inside the hook.
+                        // Queue full shield/Z-order repair onto the dispatcher.
                         RestoreHostedModalFromUserClick();
                     }
 
@@ -341,10 +346,20 @@ public partial class MainWindow
                     && point.Y >= _guardTop && point.Y < _guardBottom)
                 {
                     var foreground = NativeMethods.GetForegroundWindow();
-                    if (foreground == _guardedClient || foreground == _guardedOwner)
+                    var anchorHandle = _taskbarAnchorHandle;
+                    if (foreground == _guardedClient || foreground == _guardedOwner
+                        || (anchorHandle != IntPtr.Zero && foreground == anchorHandle))
                     {
-                        if (ReconnectDiagnostics.Active) QueueNativeHookDiagnostic(() => $"BLOCK caption mouse=0x{command:X} foreground=0x{foreground.ToInt64():X}");
-                        return new IntPtr(1);
+                        // Confirm the physical pointer hits the guarded client or manager,
+                        // not a separate popup/image-viewer window floating above the corner.
+                        var hit = NativeMethods.WindowFromPoint(new NativeMethods.POINT { X = point.X, Y = point.Y });
+                        var hitRoot = hit == IntPtr.Zero ? IntPtr.Zero
+                            : NativeMethods.GetAncestor(hit, NativeMethods.GA_ROOT);
+                        if (hitRoot == _guardedClient || hitRoot == _guardedOwner)
+                        {
+                            if (ReconnectDiagnostics.Active) QueueNativeHookDiagnostic(() => $"BLOCK caption mouse=0x{command:X} foreground=0x{foreground.ToInt64():X}");
+                            return new IntPtr(1);
+                        }
                     }
                 }
             }
@@ -355,7 +370,9 @@ public partial class MainWindow
     private void StopNativeCaptionGuard()
     {
         _guardedClient = IntPtr.Zero;
+        _managerRootHwnd = IntPtr.Zero;
         DisposeModalClickShield();
+        _modalGuardStack.Clear();
         _modalRootDialog = null;
         _modalGuardDialogHwnd = IntPtr.Zero;
         _modalActivationQueued = false;

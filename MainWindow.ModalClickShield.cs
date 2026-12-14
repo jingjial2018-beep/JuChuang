@@ -42,7 +42,7 @@ public partial class MainWindow
     private void EnsureModalClickShield()
     {
         if (_modalClickShieldHwnd != IntPtr.Zero || _modalGuardDialogHwnd == IntPtr.Zero
-            || _isClosing || WindowState == WindowState.Minimized || !WindowHost.IsReady)
+            || _isClosing || IsManagerMinimizedOrHidden || !WindowHost.IsReady)
             return;
 
         try

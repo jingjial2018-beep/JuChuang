@@ -21,7 +21,13 @@ public partial class MainWindow
     private void RefreshStartupMenuState()
     {
         if (_startupMenuItem is not null)
-            { var enabled = StartupService.IsEnabled(); _startupMenuItem.IsChecked = enabled; if (_startupCheckmark is not null) _startupCheckmark.Visibility = enabled ? Visibility.Visible : Visibility.Hidden; }
+        {
+            var enabled = StartupService.IsEnabled();
+            _startupMenuItem.IsChecked = enabled;
+            _startupMenuItem.IsEnabled = !IsJNestProtected;
+            if (_startupCheckmark is not null)
+                _startupCheckmark.Visibility = enabled ? Visibility.Visible : Visibility.Hidden;
+        }
     }
 
     private void InitializeTrayIcon()
@@ -130,6 +136,11 @@ public partial class MainWindow
             IsChecked = StartupService.IsEnabled() };
         startup.Click += (_, _) =>
         {
+            if (IsJNestProtected)
+            {
+                RefreshStartupMenuState();
+                return;
+            }
             StartupService.SetEnabled(startup.IsChecked);
             _settings.LaunchAtStartup = StartupService.IsEnabled();
             TrySaveSettings();
@@ -183,6 +194,13 @@ public partial class MainWindow
     private void ExitFromTray()
     {
         if (_trayMenu is not null) _trayMenu.IsOpen = false;
+        if (IsJNestProtected)
+        {
+            DiagnosticLogService.WriteActivityEvent("tray-exit-blocked-locked");
+            RestoreManagerWindow();
+            LockErrorText.Text = "请先输入密码解锁后再退出 JNest。";
+            return;
+        }
         DiagnosticLogService.WriteActivityEvent($"tray-exit-requested locked={IsJNestProtected}");
         RequestExitChoice(fromTray: true);
     }
@@ -193,12 +211,23 @@ public partial class MainWindow
             || Dispatcher.HasShutdownStarted || Dispatcher.HasShutdownFinished) return;
         RestoreManagerWindow();
         if (IsJNestProtected) return;
+        if (GetTopmostHostedModal() is not null)
+        {
+            RestoreHostedModalFromUserClick();
+            return;
+        }
 
         _ = Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.ContextIdle,
             new Action(() =>
             {
-                if (_isClosing || _trayExitRequested || _exitChoicePending || Dispatcher.HasShutdownStarted
-                    || Dispatcher.HasShutdownFinished || !WindowHost.IsReady) return;
+                if (_isClosing || _trayExitRequested || _exitChoicePending || IsJNestProtected
+                    || Dispatcher.HasShutdownStarted || Dispatcher.HasShutdownFinished
+                    || !WindowHost.IsReady) return;
+                if (GetTopmostHostedModal() is not null)
+                {
+                    RestoreHostedModalFromUserClick();
+                    return;
+                }
                 WindowHost.UpdateOverlayBounds();
                 WindowHost.ActivateCurrentWindow();
             }));
@@ -207,10 +236,22 @@ public partial class MainWindow
     private void RestoreManagerWindow()
     {
         if (_trayMenu is not null) _trayMenu.IsOpen = false;
-        ShowInTaskbar = true;
+        if (_taskbarAnchor is not null)
+        {
+            _isAnchorMinimized = false;
+            _taskbarAnchor.ShowInTaskbar = true;
+            _taskbarAnchor.Show();
+            if (_taskbarAnchor.WindowState == WindowState.Minimized)
+                _taskbarAnchor.WindowState = WindowState.Normal;
+        }
+        else
+        {
+            ShowInTaskbar = true;
+        }
         Show();
         if (WindowState == WindowState.Minimized)
             WindowState = WindowState.Normal;
+        SyncTaskbarAnchorBounds();
         WindowHost.HandleOwnerWindowStateChanged(false);
         UpdateLocalClock();
         _clockTimer.Start();

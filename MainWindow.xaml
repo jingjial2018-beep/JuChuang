@@ -80,6 +80,7 @@
         </Style>
 
         <Style x:Key="WindowControlButtonStyle" TargetType="Button">
+            <Setter Property="Focusable" Value="False" />
             <Setter Property="FocusVisualStyle" Value="{x:Null}" />
             <Setter Property="Width" Value="44" />
             <Setter Property="Height" Value="44" />
@@ -96,9 +97,6 @@
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
                                 <Setter TargetName="ControlBorder" Property="Background" Value="#E1E5EA" />
-                            </Trigger>
-                            <Trigger Property="IsKeyboardFocused" Value="True">
-                                <Setter TargetName="ControlBorder" Property="Background" Value="#E8EDF3" />
                             </Trigger>
                             <Trigger Property="IsPressed" Value="True">
                                 <Setter TargetName="ControlBorder" Property="Background" Value="#DDE0E5" />
@@ -191,6 +189,8 @@
             <Setter Property="Foreground" Value="#98A2B3" />
             <Setter Property="FontSize" Value="15" />
             <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="FocusVisualStyle" Value="{x:Null}" />
             <Setter Property="ToolTip" Value="关闭这个客户端" />
             <Setter Property="Template">
                 <Setter.Value>
@@ -235,7 +235,8 @@
                     </Grid.ColumnDefinitions>
 
                     <StackPanel x:Name="BrandHeaderPanel" Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center" Margin="27,0,0,0">
-                        <Image Source="Assets/app-logo.png" Width="30" Height="30" Stretch="Uniform" />
+                        <Image Source="Assets/app-logo.png" Width="30" Height="30" Stretch="Uniform"
+                               RenderOptions.BitmapScalingMode="HighQuality" />
                         <TextBlock Text="JNest" Margin="10,0,0,0" FontSize="17" FontWeight="SemiBold"
                                    Foreground="{StaticResource PrimaryTextBrush}" VerticalAlignment="Center" />
                     </StackPanel>
@@ -330,14 +331,15 @@
                                   Data="M2,3 H13 M2,7.5 H13 M2,12 H13"/>
                         </Button>
                         <Button Style="{StaticResource WindowControlButtonStyle}" ToolTip="最小化" Click="Minimize_Click">
-                            <Path Width="10" Height="10" Stretch="Uniform" Stroke="#344054" StrokeThickness="1.3"
-                                  Data="M1,5 H9" />
+                            <Path Width="12" Height="12" Stretch="None" Stroke="#344054" StrokeThickness="1.3"
+                                  StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                                  Data="M 0.5,6 H 11.5" />
                         </Button>
                         <Button x:Name="MaximizeButton" Style="{StaticResource WindowControlButtonStyle}"
                                 ToolTip="最大化" Click="Maximize_Click">
-                            <Path x:Name="MaximizeGlyph" Width="13" Height="13" Stretch="Uniform" Stroke="#344054"
-                                  StrokeThickness="1.15" StrokeLineJoin="Round" StrokeStartLineCap="Round"
-                                  StrokeEndLineCap="Round" Data="M4,3 H10 Q11,3 11,4 V10 Q11,11 10,11 H4 Q3,11 3,10 V4 Q3,3 4,3 Z" />
+                            <Path x:Name="MaximizeGlyph" Width="12" Height="12" Stretch="None" Stroke="#344054"
+                                  StrokeThickness="1.3" StrokeLineJoin="Round" StrokeStartLineCap="Round"
+                                  StrokeEndLineCap="Round" Data="M 2.5,1 H 9.5 Q 11,1 11,2.5 V 9.5 Q 11,11 9.5,11 H 2.5 Q 1,11 1,9.5 V 2.5 Q 1,1 2.5,1 Z" />
                         </Button>
                         <Button x:Name="CloseWindowButton" ToolTip="隐藏到系统托盘" Tag="Close" Click="CloseWindow_Click">
                             <Button.Style>
@@ -350,16 +352,16 @@
                                     </Style.Triggers>
                                 </Style>
                             </Button.Style>
-                            <Path Width="10" Height="10" Stretch="Uniform"
+                            <Path Width="12" Height="12" Stretch="None"
                                   Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
                                   StrokeThickness="1.3" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
-                                  Data="M1,1 L9,9 M9,1 L1,9" />
+                                  Data="M 1.5,1.5 L 10.5,10.5 M 10.5,1.5 L 1.5,10.5" />
                         </Button>
                     </StackPanel>
                 </Grid>
             </Border>
 
-            <Grid Grid.Row="1">
+            <Grid x:Name="WorkspaceContentGrid" Grid.Row="1">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition x:Name="SidebarColumn" Width="280" />
                     <!-- Keep the original Grid.Column indices without a visible or interactive divider. -->
@@ -382,7 +384,7 @@
                             </TextBlock>
                             <Button x:Name="SidebarToggleButton" Width="36" Height="36" HorizontalAlignment="Right"
                                     VerticalAlignment="Center" Margin="0,0,10,0" Background="#E4E7EB"
-                                    BorderThickness="0" FocusVisualStyle="{x:Null}" Cursor="Hand" Click="SidebarToggle_Click">
+                                    BorderThickness="0" Focusable="False" FocusVisualStyle="{x:Null}" Cursor="Hand" Click="SidebarToggle_Click">
                                 <Button.Template>
                                     <ControlTemplate TargetType="Button">
                                         <Border x:Name="ToggleCircle" Background="{TemplateBinding Background}" CornerRadius="18">
@@ -561,7 +563,7 @@
                                            Foreground="{StaticResource PrimaryTextBrush}" VerticalAlignment="Center" />
                                 <Ellipse x:Name="CurrentStatusDot" Width="7" Height="7" Margin="11,1,6,0"
                                          Fill="#98A2B3" VerticalAlignment="Center" />
-                                <TextBlock x:Name="CurrentStatusText" Text="尚未接入" FontSize="12"
+                                <TextBlock x:Name="CurrentStatusText" Text="尚未接入" FontSize="13"
                                            Foreground="{StaticResource SecondaryTextBrush}" VerticalAlignment="Center" />
                             </StackPanel>
                             <TextBlock Grid.Column="1" Text="本地管理 • 不读取聊天消息正文"
@@ -575,7 +577,18 @@
                         <!-- 通铺式嵌入：原生窗口直接铺满整个工作区，不做卡片包装
                              （无留白/无边框/无圆角/无投影）。窗口左右紧贴侧栏与外壳，
                              视觉上作为界面的一部分存在，而非悬浮的独立卡片。 -->
-                        <controls:ExternalWindowHost x:Name="WindowHost" Visibility="Collapsed" />
+                        <Grid x:Name="ClientHostFrame" Margin="0,0,2,2">
+                            <controls:ExternalWindowHost x:Name="WindowHost" Visibility="Collapsed" />
+                            <!-- 镂空外壳圆角抗锯齿描边：仅在嵌入窗口可见时显示，覆盖 GDI 区域边缘 -->
+                            <Border x:Name="HolePunchFrameBorder"
+                                    IsHitTestVisible="False"
+                                    CornerRadius="8"
+                                    BorderBrush="#E2E6EC"
+                                    BorderThickness="1"
+                                    SnapsToDevicePixels="False"
+                                    Panel.ZIndex="10"
+                                    Visibility="{Binding Visibility, ElementName=WindowHost}" />
+                        </Grid>
                         <Grid x:Name="EmptyState" Background="{StaticResource UnifiedWorkspaceBrush}">
                             <StackPanel Width="420" HorizontalAlignment="Center" VerticalAlignment="Center">
                                 <Border Width="56" Height="56" Background="#EAF2FF" CornerRadius="16">
@@ -587,7 +600,7 @@
                                            FontSize="16" FontWeight="SemiBold" Foreground="{StaticResource PrimaryTextBrush}"
                                            TextAlignment="Center" />
                                 <TextBlock x:Name="EmptyStateDescription"
-                                           Text="点击顶部“添加微信”，程序会自动发现并嵌入本地客户端。"
+                                           Text="点击右上角菜单中的“添加微信”，程序会自动发现并嵌入本地客户端。"
                                            Margin="0,8,0,0" FontSize="12" Foreground="{StaticResource SecondaryTextBrush}"
                                            TextWrapping="Wrap" TextAlignment="Center" LineHeight="20" />
                             </StackPanel>
@@ -597,7 +610,7 @@
             </Grid>
 
             <Border Grid.Row="2" Background="{StaticResource ChromeSurfaceBrush}"
-                    BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,1,0,0"
+                    BorderBrush="#E8ECF2" BorderThickness="0,1,0,0"
                     CornerRadius="0,0,10,10">
                 <Grid Margin="16,0">
                     <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
@@ -616,15 +629,25 @@
             <!-- Separate full-content lock surface. Hosted native HWNDs must be parked
                  before this becomes visible; the WPF layer is not a security boundary. -->
             <Border x:Name="LockOverlay" Grid.Row="1" Grid.RowSpan="2"
-                    Visibility="Collapsed" Background="#F3F4F6" Panel.ZIndex="1000">
+                    Visibility="Collapsed" Background="#F3F4F6" Panel.ZIndex="1000"
+                    KeyboardNavigation.TabNavigation="Cycle"
+                    KeyboardNavigation.ControlTabNavigation="Cycle"
+                    KeyboardNavigation.DirectionalNavigation="Cycle">
                 <StackPanel Width="330" HorizontalAlignment="Center"
                             VerticalAlignment="Center">
                     <Border Width="64" Height="64" Background="#E7EBF0"
                             CornerRadius="32" HorizontalAlignment="Center">
-                        <TextBlock Text="🔒" FontSize="30" HorizontalAlignment="Center"
-                                   VerticalAlignment="Center"/>
+                        <Viewbox Width="28" Height="28" HorizontalAlignment="Center" VerticalAlignment="Center">
+                            <Grid Width="20" Height="20">
+                                <Path Data="M5,9 V6 A5,5 0 0 1 15,6 V9 M5,9 H15 Q17,9 17,11 V17 Q17,19 15,19 H5 Q3,19 3,17 V11 Q3,9 5,9 Z"
+                                      Stroke="#263041" StrokeThickness="1.5" StrokeLineJoin="Round"
+                                      StrokeStartLineCap="Round" StrokeEndLineCap="Round" Fill="Transparent"/>
+                                <Path Data="M10,13 V15.2" Stroke="#263041" StrokeThickness="1.55"
+                                      StrokeStartLineCap="Round"/>
+                            </Grid>
+                        </Viewbox>
                     </Border>
-                    <TextBlock Text="JNest 已锁定" FontSize="27" FontWeight="SemiBold"
+                    <TextBlock Text="JNest 已临时锁定" FontSize="27" FontWeight="SemiBold"
                                Foreground="{StaticResource PrimaryTextBrush}"
                                HorizontalAlignment="Center" Margin="0,20,0,0"/>
                     <TextBlock Text="请输入密码以解锁" FontSize="16"
@@ -717,14 +740,10 @@
                              </Style>
                          </TextBlock.Style>
                      </TextBlock>
-                    <TextBlock Text="微信和 WhatsApp 仍在后台运行"
+                    <TextBlock Text="已接入的客户端仍在后台运行"
                                Foreground="#7A8391" FontSize="14"
-                                HorizontalAlignment="Center" Margin="0,13,0,0"/>
-                    <TextBlock Text="密码仅在本次运行期间有效"
-                               Foreground="#7A8391" FontSize="13"
-                               TextWrapping="NoWrap"
                                HorizontalAlignment="Center" TextAlignment="Center"
-                                Margin="0,5,0,0"/>
+                               Margin="0,14,0,0"/>
                 </StackPanel>
             </Border>
         </Grid>

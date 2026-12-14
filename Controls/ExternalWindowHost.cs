@@ -42,6 +42,17 @@ public sealed class ExternalWindowHost : HwndHost
     private bool _ownerMinimized;
     private int _modalDialogSuppressionCount;
     private int _zOrderSuppressionCount;
+    private IntPtr _taskbarAnchorHandle;
+    private IntPtr _holePunchOwnerTarget;
+    private (int OwnerW, int OwnerH, int HoleL, int HoleT, int HoleR, int HoleB, bool Maximized, uint Dpi) _lastOwnerHoleKey;
+
+    public void SetTaskbarAnchorHandle(IntPtr anchorHandle)
+        => _taskbarAnchorHandle = anchorHandle;
+
+    private IntPtr GetClientOwnerRoot()
+        => _taskbarAnchorHandle != IntPtr.Zero && NativeMethods.IsWindow(_taskbarAnchorHandle)
+            ? _taskbarAnchorHandle
+            : GetOwnerRoot();
 
     public ExternalWindowHost()
     {
@@ -172,16 +183,58 @@ public sealed class ExternalWindowHost : HwndHost
     /// the foreground. Background overlays must not compete with Chrome or
     /// another unrelated application for global Z order.
     /// </summary>
+    private bool IsManagerForegroundWindow(IntPtr foreground, IntPtr clientHandle)
+    {
+        if (foreground == IntPtr.Zero) return false;
+        if (clientHandle != IntPtr.Zero && foreground == clientHandle) return true;
+        var root = GetOwnerRoot();
+        if (root != IntPtr.Zero && foreground == root) return true;
+        return _taskbarAnchorHandle != IntPtr.Zero && foreground == _taskbarAnchorHandle;
+    }
+
     public bool IsManagerContextForeground
-        => WindowActivityPolicy.IsManagerContextForeground(
-            NativeMethods.GetForegroundWindow(),
-            GetOwnerRoot(),
-            _currentHandle);
+        => IsManagerForegroundWindow(NativeMethods.GetForegroundWindow(), _currentHandle);
+
+    public void EnsureShellAboveClient()
+    {
+        if (_ownerMinimized || _modalDialogSuppressionCount != 0 || IsZOrderSuppressed) return;
+        var ownerRoot = GetOwnerRoot();
+        if (ownerRoot == IntPtr.Zero || !NativeMethods.IsWindow(ownerRoot)) return;
+        if (_currentHandle != IntPtr.Zero && NativeMethods.IsWindow(_currentHandle)
+            && IsHolePunchActiveFor(_currentHandle))
+        {
+            if (IsClientHung(_currentHandle, "ensure-shell")) return;
+            ApplyHolePunchShell(_currentHandle);
+            NativeMethods.SetWindowPos(ownerRoot, NativeMethods.HWND_TOP, 0, 0, 0, 0,
+                NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE);
+            NativeMethods.SetWindowPos(_currentHandle, ownerRoot, 0, 0, 0, 0,
+                NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE);
+        }
+        else
+        {
+            NativeMethods.SetWindowPos(ownerRoot, NativeMethods.HWND_TOP, 0, 0, 0, 0,
+                NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE);
+        }
+    }
+
+    private readonly FailureThrottle _hungWindowThrottle = new(TimeSpan.FromSeconds(15));
+
+    private bool IsClientHung(IntPtr handle, string operation)
+    {
+        if (handle == IntPtr.Zero || !NativeMethods.IsHungAppWindow(handle))
+            return false;
+        if (_hungWindowThrottle.ShouldReport($"{operation}:{handle.ToInt64():X}", DateTime.UtcNow))
+        {
+            NativeMethods.GetWindowThreadProcessId(handle, out var pid);
+            DiagnosticLogService.WriteActivityEvent($"host-client-hung operation={operation} hwnd=0x{handle.ToInt64():X}", (int)pid);
+        }
+        return true;
+    }
 
     public bool AttachWindow(IntPtr handle, bool makeActive, bool disableMaximize = false, bool centerInHost = false)
     {
         if (ReconnectDiagnostics.Active) ReconnectDiagnostics.Write($"host attach request hwnd=0x{handle.ToInt64():X} ready={IsReady} makeActive={makeActive} valid={NativeMethods.IsWindow(handle)}");
-        if (!IsReady || handle == IntPtr.Zero || !NativeMethods.IsWindow(handle))
+        if (!IsReady || handle == IntPtr.Zero || !NativeMethods.IsWindow(handle) || IsClientHung(handle, "attach"))
         {
             return false;
         }
@@ -190,26 +243,52 @@ public sealed class ExternalWindowHost : HwndHost
         var previousHandle = _currentHandle;
         if (newlyHosted)
         {
-            if (!NativeMethods.GetWindowRect(handle, out var originalRect)) return false;
-            var nativeChrome = NativeMethods.CaptureNativeChromeState(handle);
-            var state = new HostedWindowState(
-                NativeMethods.GetWindow(handle, NativeMethods.GW_OWNER),
-                NativeMethods.GetWindowLongPtr(handle, NativeMethods.GWL_STYLE),
-                NativeMethods.GetWindowLongPtr(handle, NativeMethods.GWL_EXSTYLE),
-                originalRect,
-                CalculateHostInsets(handle, originalRect),
-                nativeChrome,
-                disableMaximize,
-                centerInHost);
+            var originalOwner = NativeMethods.GetWindow(handle, NativeMethods.GW_OWNER);
+            var originalStyle = NativeMethods.GetWindowLongPtr(handle, NativeMethods.GWL_STYLE);
+            var originalExStyle = NativeMethods.GetWindowLongPtr(handle, NativeMethods.GWL_EXSTYLE);
+            var wasMinimized = (originalStyle.ToInt64() & NativeMethods.WS_MINIMIZE) != 0;
+            NativeMethods.RECT originalRect;
+            if (wasMinimized)
+            {
+                var placement = new NativeMethods.WINDOWPLACEMENT { length = Marshal.SizeOf<NativeMethods.WINDOWPLACEMENT>() };
+                if (NativeMethods.GetWindowPlacement(handle, ref placement)
+                    && placement.rcNormalPosition.Width > 0 && placement.rcNormalPosition.Height > 0)
+                    originalRect = placement.rcNormalPosition;
+                else if (!NativeMethods.GetWindowRect(handle, out originalRect))
+                    return false;
+            }
+            else if (!NativeMethods.GetWindowRect(handle, out originalRect))
+            {
+                return false;
+            }
 
-            var ownerRoot = GetOwnerRoot();
+            var nativeChrome = NativeMethods.CaptureNativeChromeState(handle);
+            var ownerRoot = GetClientOwnerRoot();
             // Establish ownership before a background client becomes visible.
             // SW_RESTORE activates the window even when later positioning uses NOACTIVATE.
             if (!makeActive && ownerRoot != IntPtr.Zero)
                 NativeMethods.SetWindowLongPtr(handle, NativeMethods.GWLP_HWNDPARENT, ownerRoot);
-            var backgroundShowCommand = (state.Style.ToInt64() & NativeMethods.WS_MINIMIZE) != 0
+            var backgroundShowCommand = wasMinimized
                 ? NativeMethods.SW_SHOWNOACTIVATE : NativeMethods.SW_SHOWNA;
             NativeMethods.ShowWindow(handle, makeActive ? NativeMethods.SW_RESTORE : backgroundShowCommand);
+
+            var insetReferenceRect = originalRect;
+            if (wasMinimized && NativeMethods.GetWindowRect(handle, out var restoredRect)
+                && restoredRect.Width > 0 && restoredRect.Height > 0)
+            {
+                insetReferenceRect = restoredRect;
+            }
+
+            var state = new HostedWindowState(
+                originalOwner,
+                originalStyle,
+                originalExStyle,
+                originalRect,
+                CalculateHostInsets(handle, insetReferenceRect),
+                nativeChrome,
+                disableMaximize,
+                centerInHost);
+
             NativeMethods.ApplyNativeChromeState(handle, nativeChrome);
             NativeMethods.SetWindowLongPtr(
                 handle,
@@ -223,11 +302,8 @@ public sealed class ExternalWindowHost : HwndHost
             {
                 NativeMethods.SetWindowLongPtr(handle, NativeMethods.GWLP_HWNDPARENT, ownerRoot);
             }
-            var attachZOrderFlags = WindowActivityPolicy.ShouldPromoteHostedWindow(
-                IsZOrderSuppressed,
-                NativeMethods.GetForegroundWindow(),
-                ownerRoot,
-                handle)
+            var attachZOrderFlags = !IsZOrderSuppressed
+                && IsManagerForegroundWindow(NativeMethods.GetForegroundWindow(), handle)
                 ? 0u
                 : NativeMethods.SWP_NOZORDER;
             NativeMethods.SetWindowPos(
@@ -268,15 +344,29 @@ public sealed class ExternalWindowHost : HwndHost
             return false;
         }
 
+        if (_holePunchOwnerTarget != IntPtr.Zero && _holePunchOwnerTarget != handle)
+        {
+            RestoreSolidShell();
+        }
+
+        var ownerRoot = GetOwnerRoot();
+        var clientOwnerRoot = GetClientOwnerRoot();
+        var popupSnapshot = _hostedWindows.Count > 1 ? CapturePopupWindowSnapshot() : null;
         foreach (var hostedHandle in _hostedWindows.Keys)
         {
             if (hostedHandle != handle && NativeMethods.IsWindow(hostedHandle))
             {
-                ParkWindowOffScreen(hostedHandle);
+                if (clientOwnerRoot != IntPtr.Zero
+                    && NativeMethods.GetWindow(hostedHandle, NativeMethods.GW_OWNER) != clientOwnerRoot)
+                {
+                    NativeMethods.SetWindowLongPtr(hostedHandle, NativeMethods.GWLP_HWNDPARENT, clientOwnerRoot);
+                }
+                ParkWindowOffScreen(hostedHandle, popupSnapshot);
             }
         }
 
         _currentHandle = handle;
+        if (IsClientHung(handle, "show")) return false;
         if (!_ownerMinimized && _modalDialogSuppressionCount == 0)
         {
             ResizeCurrentWindow();
@@ -284,11 +374,14 @@ public sealed class ExternalWindowHost : HwndHost
             var showStarted = Stopwatch.GetTimestamp();
             NativeMethods.ShowWindow(handle, NativeMethods.SW_SHOW);
             LogSlowNativeCall("selected-show", showStarted, (int)showPid);
-            var zOrderFlags = ShouldPromoteCurrentWindow()
+            var insertAfter = IsHolePunchActiveFor(handle) && ownerRoot != IntPtr.Zero
+                ? ownerRoot
+                : NativeMethods.HWND_TOP;
+            var zOrderFlags = IsHolePunchActiveFor(handle) || ShouldPromoteCurrentWindow()
                 ? 0u
                 : NativeMethods.SWP_NOZORDER;
             var positionStarted = Stopwatch.GetTimestamp();
-            NativeMethods.SetWindowPos(handle, NativeMethods.HWND_TOP, 0, 0, 0, 0,
+            NativeMethods.SetWindowPos(handle, insertAfter, 0, 0, 0, 0,
                 NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE
                 | NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_SHOWWINDOW | zOrderFlags);
             LogSlowNativeCall("selected-position", positionStarted, (int)showPid);
@@ -305,7 +398,8 @@ public sealed class ExternalWindowHost : HwndHost
     public bool RefreshHostedWindow(IntPtr handle)
     {
         if (!_hostedWindows.ContainsKey(handle) || !NativeMethods.IsWindow(handle)
-            || _hostHandle == IntPtr.Zero || _currentHandle != handle)
+            || _hostHandle == IntPtr.Zero || _currentHandle != handle
+            || IsClientHung(handle, "refresh"))
         {
             return false;
         }
@@ -333,7 +427,8 @@ public sealed class ExternalWindowHost : HwndHost
     public bool RecoverAfterSessionUnlock(IntPtr handle)
     {
         if (handle != _currentHandle || _ownerMinimized || _modalDialogSuppressionCount != 0
-            || !_hostedWindows.ContainsKey(handle) || !NativeMethods.IsWindow(handle)) return false;
+            || !_hostedWindows.ContainsKey(handle) || !NativeMethods.IsWindow(handle)
+            || IsClientHung(handle, "unlock-recover")) return false;
         // A long Windows session lock can leave the clipped native surface stale.
         // Rebuild only the selected window's region after WPF has laid out the host.
         if (!NativeMethods.SetWindowRgn(handle, IntPtr.Zero, true))
@@ -362,15 +457,24 @@ public sealed class ExternalWindowHost : HwndHost
         _ownerMinimized = minimized;
         if (minimized)
         {
+            RestoreSolidShell();
+            var clientOwnerRoot = GetClientOwnerRoot();
+            var popupSnapshot = _hostedWindows.Count > 1 ? CapturePopupWindowSnapshot() : null;
             foreach (var handle in _hostedWindows.Keys)
             {
-                ParkWindowOffScreen(handle);
+                if (clientOwnerRoot != IntPtr.Zero && NativeMethods.IsWindow(handle)
+                    && NativeMethods.GetWindow(handle, NativeMethods.GW_OWNER) != clientOwnerRoot)
+                {
+                    NativeMethods.SetWindowLongPtr(handle, NativeMethods.GWLP_HWNDPARENT, clientOwnerRoot);
+                }
+                ParkWindowOffScreen(handle, popupSnapshot);
             }
             return;
         }
 
         if (_modalDialogSuppressionCount == 0
-            && _currentHandle != IntPtr.Zero && NativeMethods.IsWindow(_currentHandle))
+            && _currentHandle != IntPtr.Zero && NativeMethods.IsWindow(_currentHandle)
+            && !IsClientHung(_currentHandle, "minimize-restore"))
         {
             ResizeCurrentWindow();
             NativeMethods.ShowWindow(_currentHandle, NativeMethods.SW_SHOW);
@@ -381,9 +485,17 @@ public sealed class ExternalWindowHost : HwndHost
 
     public void HideAll()
     {
+        RestoreSolidShell();
+        var clientOwnerRoot = GetClientOwnerRoot();
+        var popupSnapshot = _hostedWindows.Count > 1 ? CapturePopupWindowSnapshot() : null;
         foreach (var handle in _hostedWindows.Keys)
         {
-            ParkWindowOffScreen(handle);
+            if (clientOwnerRoot != IntPtr.Zero && NativeMethods.IsWindow(handle)
+                && NativeMethods.GetWindow(handle, NativeMethods.GW_OWNER) != clientOwnerRoot)
+            {
+                NativeMethods.SetWindowLongPtr(handle, NativeMethods.GWLP_HWNDPARENT, clientOwnerRoot);
+            }
+            ParkWindowOffScreen(handle, popupSnapshot);
         }
         _currentHandle = IntPtr.Zero;
     }
@@ -393,9 +505,17 @@ public sealed class ExternalWindowHost : HwndHost
         _modalDialogSuppressionCount++;
         if (_modalDialogSuppressionCount != 1) return;
 
+        RestoreSolidShell();
+        var clientOwnerRoot = GetClientOwnerRoot();
+        var popupSnapshot = _hostedWindows.Count > 1 ? CapturePopupWindowSnapshot() : null;
         foreach (var handle in _hostedWindows.Keys)
         {
-            ParkWindowOffScreen(handle);
+            if (clientOwnerRoot != IntPtr.Zero && NativeMethods.IsWindow(handle)
+                && NativeMethods.GetWindow(handle, NativeMethods.GW_OWNER) != clientOwnerRoot)
+            {
+                NativeMethods.SetWindowLongPtr(handle, NativeMethods.GWLP_HWNDPARENT, clientOwnerRoot);
+            }
+            ParkWindowOffScreen(handle, popupSnapshot);
         }
     }
 
@@ -405,14 +525,19 @@ public sealed class ExternalWindowHost : HwndHost
 
         _modalDialogSuppressionCount--;
         if (_modalDialogSuppressionCount != 0 || _ownerMinimized
-            || _currentHandle == IntPtr.Zero || !NativeMethods.IsWindow(_currentHandle)) return;
+            || _currentHandle == IntPtr.Zero || !NativeMethods.IsWindow(_currentHandle)
+            || IsClientHung(_currentHandle, "modal-resume")) return;
 
         ResizeCurrentWindow();
         NativeMethods.ShowWindow(_currentHandle, NativeMethods.SW_SHOW);
-        var zOrderFlags = ShouldPromoteCurrentWindow()
+        var ownerRoot = GetOwnerRoot();
+        var insertAfter = IsHolePunchActiveFor(_currentHandle) && ownerRoot != IntPtr.Zero
+            ? ownerRoot
+            : NativeMethods.HWND_TOP;
+        var zOrderFlags = IsHolePunchActiveFor(_currentHandle) || ShouldPromoteCurrentWindow()
             ? 0u
             : NativeMethods.SWP_NOZORDER;
-        NativeMethods.SetWindowPos(_currentHandle, NativeMethods.HWND_TOP, 0, 0, 0, 0,
+        NativeMethods.SetWindowPos(_currentHandle, insertAfter, 0, 0, 0, 0,
             NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE
             | NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_SHOWWINDOW | zOrderFlags);
         ScheduleActivation(_currentHandle);
@@ -442,22 +567,40 @@ public sealed class ExternalWindowHost : HwndHost
     private bool IsZOrderSuppressed => _zOrderSuppressionCount > 0;
 
     private bool ShouldPromoteCurrentWindow()
-        => WindowActivityPolicy.ShouldPromoteHostedWindow(
-            IsZOrderSuppressed,
-            NativeMethods.GetForegroundWindow(),
-            GetOwnerRoot(),
-            _currentHandle);
+        => !IsZOrderSuppressed
+           && IsManagerForegroundWindow(NativeMethods.GetForegroundWindow(), _currentHandle);
 
     public bool DetachWindow(IntPtr handle, bool bringToFront = true)
     {
         if (!_hostedWindows.TryGetValue(handle, out var state)) return false;
+        if (_holePunchOwnerTarget == handle || _currentHandle == handle)
+        {
+            RestoreSolidShell();
+        }
         if (!NativeMethods.IsWindow(handle))
         {
-            _hostedWindows.TryRemove(handle, out _);
-            _lastLocationEventTicks.TryRemove(handle, out _);
-            _trailingLocationRechecks.TryRemove(handle, out _);
-            if (_currentHandle == handle) _currentHandle = IntPtr.Zero;
+            RemoveHostedTracking(handle);
             return true;
+        }
+
+        var width = Math.Max(720, state.Rect.Width);
+        var height = Math.Max(560, state.Rect.Height);
+        var (left, top) = ClampRestoreOrigin(handle, state.Rect.Left, state.Rect.Top, width, height);
+
+        if (IsClientHung(handle, "detach"))
+        {
+            // Never block JNest shutdown or detach on a hung client thread.
+            NativeMethods.SetWindowLongPtr(handle, NativeMethods.GWLP_HWNDPARENT, state.Owner);
+            NativeMethods.SetWindowLongPtr(handle, NativeMethods.GWL_STYLE, state.Style);
+            NativeMethods.SetWindowLongPtr(handle, NativeMethods.GWL_EXSTYLE, state.ExtendedStyle);
+            NativeMethods.SetWindowPos(handle, IntPtr.Zero, left, top, width, height,
+                NativeMethods.SWP_NOZORDER | NativeMethods.SWP_NOACTIVATE
+                | NativeMethods.SWP_FRAMECHANGED | NativeMethods.SWP_SHOWWINDOW
+                | NativeMethods.SWP_ASYNCWINDOWPOS);
+            NativeMethods.ShowWindowAsync(handle, NativeMethods.SW_SHOWNOACTIVATE);
+            ReleaseOwnedLoginDialog(handle, asyncShow: true);
+            RemoveHostedTracking(handle);
+            return false;
         }
 
         NativeMethods.ShowWindow(handle, NativeMethods.SW_HIDE);
@@ -467,10 +610,6 @@ public sealed class ExternalWindowHost : HwndHost
         NativeMethods.SetWindowLongPtr(handle, NativeMethods.GWL_EXSTYLE, state.ExtendedStyle);
         NativeMethods.ApplyNativeChromeState(handle, state.ChromeState);
 
-        var width = Math.Max(720, state.Rect.Width);
-        var height = Math.Max(560, state.Rect.Height);
-        var left = state.Rect.Left < -10000 ? 120 : state.Rect.Left;
-        var top = state.Rect.Top < -10000 ? 120 : state.Rect.Top;
         NativeMethods.ShowWindow(handle,
             bringToFront ? NativeMethods.SW_RESTORE : NativeMethods.SW_SHOWNOACTIVATE);
         var positioned = NativeMethods.SetWindowPos(handle,
@@ -481,23 +620,57 @@ public sealed class ExternalWindowHost : HwndHost
         if (!regionCleared || !positioned || !VerifyStandaloneWindow(handle, state))
         {
             TraceTransitionFailure(handle, "detach-verification");
+            ReleaseOwnedLoginDialog(handle);
+            RemoveHostedTracking(handle);
             return false;
         }
 
         ReleaseOwnedLoginDialog(handle);
-        _hostedWindows.TryRemove(handle, out _);
-        _lastLocationEventTicks.TryRemove(handle, out _);
-        _trailingLocationRechecks.TryRemove(handle, out _);
-        if (_currentHandle == handle) _currentHandle = IntPtr.Zero;
+        RemoveHostedTracking(handle);
         if (bringToFront) NativeMethods.SetForegroundWindow(handle);
         return true;
+    }
+
+    private void RemoveHostedTracking(IntPtr handle)
+    {
+        _hostedWindows.TryRemove(handle, out _);
+        _lastLocationEventTicks.TryRemove(handle, out _);
+        _lastClipRepairTicks.TryRemove(handle, out _);
+        _trailingLocationRechecks.TryRemove(handle, out _);
+        if (_currentHandle == handle) _currentHandle = IntPtr.Zero;
+    }
+
+    private static (int Left, int Top) ClampRestoreOrigin(IntPtr handle, int left, int top, int width, int height)
+    {
+        var anchorX = left < -10000 ? 120 : left;
+        var anchorY = top < -10000 ? 120 : top;
+        var monitor = NativeMethods.MonitorFromPoint(
+            new NativeMethods.POINT { X = anchorX + Math.Min(width, 200) / 2, Y = anchorY + Math.Min(height, 200) / 2 },
+            NativeMethods.MONITOR_DEFAULTTONEAREST);
+        if (monitor == IntPtr.Zero)
+            monitor = NativeMethods.MonitorFromWindow(handle, NativeMethods.MONITOR_DEFAULTTONEAREST);
+        var info = new NativeMethods.MONITORINFO { cbSize = Marshal.SizeOf<NativeMethods.MONITORINFO>() };
+        if (monitor != IntPtr.Zero && NativeMethods.GetMonitorInfo(monitor, ref info))
+        {
+            var work = info.rcWork;
+            var maxLeft = Math.Max(work.Left, work.Right - Math.Min(width, work.Width));
+            var maxTop = Math.Max(work.Top, work.Bottom - Math.Min(height, work.Height));
+            anchorX = Math.Clamp(anchorX, work.Left, maxLeft);
+            anchorY = Math.Clamp(anchorY, work.Top, maxTop);
+        }
+        return (anchorX, anchorY);
     }
 
     /// <summary>Forget a dead or reused HWND without changing the window now using that handle.</summary>
     public bool ForgetWindow(IntPtr handle)
     {
+        if (_holePunchOwnerTarget == handle || _currentHandle == handle)
+        {
+            RestoreSolidShell();
+        }
         if (!_hostedWindows.TryRemove(handle, out _)) return false;
         _lastLocationEventTicks.TryRemove(handle, out _);
+        _lastClipRepairTicks.TryRemove(handle, out _);
         _trailingLocationRechecks.TryRemove(handle, out _);
         if (_currentHandle == handle) _currentHandle = IntPtr.Zero;
         return true;
@@ -505,6 +678,7 @@ public sealed class ExternalWindowHost : HwndHost
 
     public void DetachAll()
     {
+        RestoreSolidShell();
         foreach (var handle in _hostedWindows.Keys.ToArray()) DetachWindow(handle, false);
         foreach (var owner in _hiddenDialogs.Keys.ToArray()) ReleaseOwnedLoginDialog(owner);
     }
@@ -540,6 +714,7 @@ public sealed class ExternalWindowHost : HwndHost
         if (_modalDialogSuppressionCount != 0 || _ownerMinimized
             || _hostHandle == IntPtr.Zero || _currentHandle == IntPtr.Zero
             || !NativeMethods.IsWindow(_currentHandle)
+            || IsClientHung(_currentHandle, "resize")
             || !NativeMethods.GetClientRect(_hostHandle, out var hostRect)
             || !_hostedWindows.TryGetValue(_currentHandle, out var state)) return;
 
@@ -549,6 +724,13 @@ public sealed class ExternalWindowHost : HwndHost
         var zOrderFlags = ShouldPromoteCurrentWindow() ? 0u : NativeMethods.SWP_NOZORDER;
         if (state.CenterInHost)
         {
+            RestoreSolidShell();
+            var ownerRootCentered = GetOwnerRoot();
+            if (ownerRootCentered != IntPtr.Zero
+                && NativeMethods.GetWindow(_currentHandle, NativeMethods.GW_OWNER) != ownerRootCentered)
+            {
+                NativeMethods.SetWindowLongPtr(_currentHandle, NativeMethods.GWLP_HWNDPARENT, ownerRootCentered);
+            }
             // Compact WeChat login windows have native size constraints.
             // Never request workspace-sized dimensions or crop this dialog.
             NativeMethods.SetWindowPos(_currentHandle, NativeMethods.HWND_TOP,
@@ -557,13 +739,17 @@ public sealed class ExternalWindowHost : HwndHost
                 | NativeMethods.SWP_SHOWWINDOW | zOrderFlags);
             // Login windows retain their natural size. If WeChat grows/repositions the
             // HWND during login-to-main, never let its unmanaged surface escape the host.
-            // The clipping region is relative to the actual native window bounds.
-            var visibleLeft = Math.Max(0, origin.X - target.Left);
-            var visibleTop = Math.Max(0, origin.Y - target.Top);
-            var visibleRight = Math.Min(target.Width, origin.X + hostRect.Width - target.Left);
-            var visibleBottom = Math.Min(target.Height, origin.Y + hostRect.Height - target.Top);
+            // Measure the actual native window bounds after SetWindowPos so min-track
+            // size overrides are clipped accurately.
+            var actual = NativeMethods.GetWindowRect(_currentHandle, out var measured)
+                && measured.Width > 0 && measured.Height > 0
+                ? measured : target;
+            var visibleLeft = Math.Max(0, origin.X - actual.Left);
+            var visibleTop = Math.Max(0, origin.Y - actual.Top);
+            var visibleRight = Math.Min(actual.Width, origin.X + hostRect.Width - actual.Left);
+            var visibleBottom = Math.Min(actual.Height, origin.Y + hostRect.Height - actual.Top);
             if (visibleLeft == 0 && visibleTop == 0
-                && visibleRight == target.Width && visibleBottom == target.Height)
+                && visibleRight == actual.Width && visibleBottom == actual.Height)
             {
                 NativeMethods.SetWindowRgn(_currentHandle, IntPtr.Zero, true);
             }
@@ -578,15 +764,152 @@ public sealed class ExternalWindowHost : HwndHost
             return;
         }
 
-        // Original v0.3.34 full-workspace layout for chat and WhatsApp.
+        // Hole-punch shell prototype: keep MainWindow physically ABOVE the active
+        // client with a rectangular cutout over ClientArea so client DWM shadows
+        // are completely occluded by the outer shell.
+        NativeMethods.ApplySquareCornersForHolePunch(_currentHandle);
+        ApplyHolePunchShell(_currentHandle);
         var insets = state.Insets;
         var width = Math.Max(1, hostRect.Width + insets.Left + insets.Right);
         var height = Math.Max(1, hostRect.Height + insets.Top + insets.Bottom);
-        NativeMethods.SetWindowPos(_currentHandle, NativeMethods.HWND_TOP,
+        var ownerRoot = GetOwnerRoot();
+        var insertAfter = ownerRoot != IntPtr.Zero ? ownerRoot : NativeMethods.HWND_TOP;
+        NativeMethods.SetWindowPos(_currentHandle, insertAfter,
             origin.X - insets.Left, origin.Y - insets.Top, width, height,
             NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_FRAMECHANGED
-            | NativeMethods.SWP_SHOWWINDOW | zOrderFlags);
+            | NativeMethods.SWP_SHOWWINDOW);
         ApplyClipRegion(_currentHandle, hostRect.Width, hostRect.Height, insets, 0);
+    }
+
+    private bool IsHolePunchActiveFor(IntPtr handle)
+        => !_ownerMinimized && _modalDialogSuppressionCount == 0
+           && handle != IntPtr.Zero && handle == _currentHandle
+           && _hostedWindows.TryGetValue(handle, out var state)
+           && !state.CenterInHost;
+
+    private bool HasExpectedOwnership(IntPtr handle, bool selected, HostedWindowState state)
+    {
+        var ownerRoot = GetOwnerRoot();
+        var clientOwnerRoot = GetClientOwnerRoot();
+        if (ownerRoot == IntPtr.Zero || clientOwnerRoot == IntPtr.Zero) return false;
+        if (selected && !_ownerMinimized && _modalDialogSuppressionCount == 0)
+        {
+            if (state.CenterInHost)
+            {
+                var solidOwner = _taskbarAnchorHandle != IntPtr.Zero && NativeMethods.IsWindow(_taskbarAnchorHandle)
+                    ? _taskbarAnchorHandle
+                    : IntPtr.Zero;
+                return NativeMethods.GetWindow(handle, NativeMethods.GW_OWNER) == ownerRoot
+                    && NativeMethods.GetWindow(ownerRoot, NativeMethods.GW_OWNER) == solidOwner;
+            }
+            var expectedClientOwner = _taskbarAnchorHandle != IntPtr.Zero ? clientOwnerRoot : IntPtr.Zero;
+            return NativeMethods.GetWindow(handle, NativeMethods.GW_OWNER) == expectedClientOwner
+                && NativeMethods.GetWindow(ownerRoot, NativeMethods.GW_OWNER) == handle;
+        }
+        return NativeMethods.GetWindow(handle, NativeMethods.GW_OWNER) == clientOwnerRoot;
+    }
+
+    private void RestoreSolidShell()
+    {
+        var ownerRoot = GetOwnerRoot();
+        if (ownerRoot == IntPtr.Zero || !NativeMethods.IsWindow(ownerRoot))
+        {
+            _holePunchOwnerTarget = IntPtr.Zero;
+            _lastOwnerHoleKey = default;
+            return;
+        }
+
+        var solidOwner = _taskbarAnchorHandle != IntPtr.Zero && NativeMethods.IsWindow(_taskbarAnchorHandle)
+            ? _taskbarAnchorHandle
+            : IntPtr.Zero;
+        if (NativeMethods.GetWindow(ownerRoot, NativeMethods.GW_OWNER) != solidOwner)
+        {
+            NativeMethods.SetWindowLongPtr(ownerRoot, NativeMethods.GWLP_HWNDPARENT, solidOwner);
+        }
+        if (_holePunchOwnerTarget != IntPtr.Zero || _lastOwnerHoleKey != default)
+        {
+            NativeMethods.SetWindowRgn(ownerRoot, IntPtr.Zero, true);
+        }
+        _holePunchOwnerTarget = IntPtr.Zero;
+        _lastOwnerHoleKey = default;
+    }
+
+    private void ApplyHolePunchShell(IntPtr clientHandle)
+    {
+        var ownerRoot = GetOwnerRoot();
+        if (ownerRoot == IntPtr.Zero || _hostHandle == IntPtr.Zero
+            || !NativeMethods.IsWindow(ownerRoot) || !NativeMethods.IsWindow(clientHandle))
+        {
+            RestoreSolidShell();
+            return;
+        }
+
+        // 3-layer acyclic ownership chain:
+        //   Anchor (GW_OWNER=0, taskbar) <- Client (WS_EX_TOOLWINDOW) <- MainWindow (hole-punch shell)
+        var expectedClientOwner = _taskbarAnchorHandle != IntPtr.Zero && NativeMethods.IsWindow(_taskbarAnchorHandle)
+            ? _taskbarAnchorHandle
+            : IntPtr.Zero;
+        if (NativeMethods.GetWindow(clientHandle, NativeMethods.GW_OWNER) != expectedClientOwner)
+        {
+            NativeMethods.SetWindowLongPtr(clientHandle, NativeMethods.GWLP_HWNDPARENT, expectedClientOwner);
+        }
+        if (NativeMethods.GetWindow(ownerRoot, NativeMethods.GW_OWNER) != clientHandle)
+        {
+            NativeMethods.SetWindowLongPtr(ownerRoot, NativeMethods.GWLP_HWNDPARENT, clientHandle);
+        }
+        _holePunchOwnerTarget = clientHandle;
+
+        if (!NativeMethods.GetWindowRect(ownerRoot, out var ownerRect)
+            || !NativeMethods.GetWindowRect(_hostHandle, out var hostRect))
+        {
+            return;
+        }
+
+        var holeL = Math.Clamp(hostRect.Left - ownerRect.Left, 0, ownerRect.Width);
+        var holeT = Math.Clamp(hostRect.Top - ownerRect.Top, 0, ownerRect.Height);
+        var holeR = Math.Clamp(hostRect.Right - ownerRect.Left, holeL, ownerRect.Width);
+        var holeB = Math.Clamp(hostRect.Bottom - ownerRect.Top, holeT, ownerRect.Height);
+        var isMaximized = (NativeMethods.GetWindowLongPtr(ownerRoot, NativeMethods.GWL_STYLE).ToInt64()
+            & NativeMethods.WS_MAXIMIZE) != 0;
+        var dpi = NativeMethods.GetDpiForWindow(ownerRoot);
+        var key = (ownerRect.Width, ownerRect.Height, holeL, holeT, holeR, holeB, isMaximized, dpi);
+        if (key == _lastOwnerHoleKey)
+        {
+            return;
+        }
+
+        var scale = dpi > 0 ? dpi / 96.0 : 1.0;
+        var cornerDiameter = isMaximized ? 0 : Math.Max(2, (int)Math.Round(20.0 * scale));
+        var outerRgn = cornerDiameter > 0
+            ? NativeMethods.CreateRoundRectRgn(0, 0, ownerRect.Width + 1, ownerRect.Height + 1, cornerDiameter, cornerDiameter)
+            : NativeMethods.CreateRectRgn(0, 0, ownerRect.Width, ownerRect.Height);
+        if (outerRgn == IntPtr.Zero) return;
+
+        // Inset the cutout by the 1-DIP anti-aliased WPF border so the GDI region edge
+        // sits cleanly behind the smooth rounded stroke (outer radius 8 DIP -> inner radius 7 DIP).
+        var borderPx = Math.Max(1, (int)Math.Round(1.0 * scale));
+        var innerL = Math.Min(holeR, holeL + borderPx);
+        var innerT = Math.Min(holeB, holeT + borderPx);
+        var innerR = Math.Max(innerL + 1, holeR - borderPx);
+        var innerB = Math.Max(innerT + 1, holeB - borderPx);
+        var innerDiameter = Math.Max(2, (int)Math.Round(14.0 * scale));
+        var holeRgn = NativeMethods.CreateRoundRectRgn(
+            innerL, innerT, innerR + 1, innerB + 1, innerDiameter, innerDiameter);
+        if (holeRgn == IntPtr.Zero)
+        {
+            NativeMethods.DeleteObject(outerRgn);
+            return;
+        }
+
+        var combined = NativeMethods.CombineRgn(outerRgn, outerRgn, holeRgn, NativeMethods.RGN_DIFF);
+        NativeMethods.DeleteObject(holeRgn);
+        if (combined == 0 || !NativeMethods.SetWindowRgn(ownerRoot, outerRgn, true))
+        {
+            NativeMethods.DeleteObject(outerRgn);
+            return;
+        }
+
+        _lastOwnerHoleKey = key;
     }
 
     /// <summary>
@@ -628,6 +951,7 @@ public sealed class ExternalWindowHost : HwndHost
         {
             if (!NativeMethods.IsWindow(handle))
             {
+                if (_holePunchOwnerTarget == handle || _currentHandle == handle) RestoreSolidShell();
                 _hostedWindows.TryRemove(handle, out _);
                 _lastLocationEventTicks.TryRemove(handle, out _);
                 _lastClipRepairTicks.TryRemove(handle, out _);
@@ -668,6 +992,7 @@ public sealed class ExternalWindowHost : HwndHost
     private void EnforceHostedWindow(IntPtr handle, PopupWindowSnapshot? popupSnapshot = null)
     {
         if (!_hostedWindows.TryGetValue(handle, out var state) || !NativeMethods.IsWindow(handle)) return;
+        if (IsClientHung(handle, "enforce")) return;
         var selected = _currentHandle == handle && !_ownerMinimized
             && _modalDialogSuppressionCount == 0;
         // 托管窗口统一保持 WS_VISIBLE：选中的在容器内显示，非选中的停靠到屏幕外。
@@ -679,9 +1004,25 @@ public sealed class ExternalWindowHost : HwndHost
         var expectedExStyle = CreateOverlayExtendedStyle(state.ExtendedStyle);
         if (NativeMethods.GetWindowLongPtr(handle, NativeMethods.GWL_EXSTYLE) != expectedExStyle)
             NativeMethods.SetWindowLongPtr(handle, NativeMethods.GWL_EXSTYLE, expectedExStyle);
-        var ownerRoot = GetOwnerRoot();
-        if (ownerRoot != IntPtr.Zero && NativeMethods.GetWindow(handle, NativeMethods.GW_OWNER) != ownerRoot)
-            NativeMethods.SetWindowLongPtr(handle, NativeMethods.GWLP_HWNDPARENT, ownerRoot);
+        var clientOwnerRoot = GetClientOwnerRoot();
+        if (selected && !state.CenterInHost)
+        {
+            ApplyHolePunchShell(handle);
+        }
+        else if (selected && state.CenterInHost)
+        {
+            RestoreSolidShell();
+            var ownerRootCentered = GetOwnerRoot();
+            if (ownerRootCentered != IntPtr.Zero
+                && NativeMethods.GetWindow(handle, NativeMethods.GW_OWNER) != ownerRootCentered)
+            {
+                NativeMethods.SetWindowLongPtr(handle, NativeMethods.GWLP_HWNDPARENT, ownerRootCentered);
+            }
+        }
+        else if (clientOwnerRoot != IntPtr.Zero && NativeMethods.GetWindow(handle, NativeMethods.GW_OWNER) != clientOwnerRoot)
+        {
+            NativeMethods.SetWindowLongPtr(handle, NativeMethods.GWLP_HWNDPARENT, clientOwnerRoot);
+        }
         if (!selected)
         {
             // 非选中窗口不 SW_HIDE，而是停靠到屏幕外并保持显示：SW_HIDE 会让窗口
@@ -751,7 +1092,7 @@ public sealed class ExternalWindowHost : HwndHost
         if (_currentHandle != handle || _ownerMinimized || _modalDialogSuppressionCount != 0
             || !_hostedWindows.TryGetValue(handle, out var state) || state.CenterInHost
             || !NativeMethods.IsWindow(handle) || !NativeMethods.IsWindowVisible(handle)
-            || NativeMethods.GetWindow(handle, NativeMethods.GW_OWNER) != GetOwnerRoot()
+            || !HasExpectedOwnership(handle, selected: true, state)
             || NativeMethods.GetWindowLongPtr(handle, NativeMethods.GWL_EXSTYLE)
                 != CreateOverlayExtendedStyle(state.ExtendedStyle)
             || !NativeMethods.GetWindowRect(handle, out var actual)
@@ -790,7 +1131,7 @@ public sealed class ExternalWindowHost : HwndHost
     {
         if (!NativeMethods.IsWindow(handle) || !NativeMethods.IsWindowVisible(handle)
             || !_hostedWindows.TryGetValue(handle, out var state)
-            || NativeMethods.GetWindow(handle, NativeMethods.GW_OWNER) != GetOwnerRoot()
+            || !HasExpectedOwnership(handle, active, state)
             || NativeMethods.GetWindowLongPtr(handle, NativeMethods.GWL_EXSTYLE)
                 != CreateOverlayExtendedStyle(state.ExtendedStyle)
             || !NativeMethods.GetWindowRect(handle, out var actual)) return false;
@@ -857,7 +1198,7 @@ public sealed class ExternalWindowHost : HwndHost
         _locationHook = NativeMethods.SetWinEventHook(NativeMethods.EVENT_OBJECT_LOCATIONCHANGE,
             NativeMethods.EVENT_OBJECT_LOCATIONCHANGE, IntPtr.Zero, _winEventCallback, 0, 0,
             NativeMethods.WINEVENT_OUTOFCONTEXT | NativeMethods.WINEVENT_SKIPOWNPROCESS);
-        _dialogShowHook = NativeMethods.SetWinEventHook(0x8002, 0x8002,
+        _dialogShowHook = NativeMethods.SetWinEventHook(NativeMethods.EVENT_OBJECT_SHOW, NativeMethods.EVENT_OBJECT_SHOW,
             IntPtr.Zero, _winEventCallback, 0, 0,
             NativeMethods.WINEVENT_OUTOFCONTEXT | NativeMethods.WINEVENT_SKIPOWNPROCESS);
         PopupTrace(() => $"wechat-popup-hook-installed handle={_dialogShowHook} valid={_dialogShowHook != IntPtr.Zero} lastError={System.Runtime.InteropServices.Marshal.GetLastWin32Error()}");
@@ -881,7 +1222,7 @@ public sealed class ExternalWindowHost : HwndHost
         int childId, uint eventThread, uint eventTime)
     {
         if (window == IntPtr.Zero) return;
-        if (eventType == 0x8002)
+        if (eventType == NativeMethods.EVENT_OBJECT_SHOW)
         {
             // The handler only acts on dialogs we previously parked. Filter
             // unrelated desktop show events before queuing UI work.
@@ -894,6 +1235,11 @@ public sealed class ExternalWindowHost : HwndHost
             return;
         }
         if (!_hostedWindows.ContainsKey(window)) return;
+        if (eventType == NativeMethods.EVENT_OBJECT_LOCATIONCHANGE
+            && (objectId != NativeMethods.OBJID_WINDOW || childId != NativeMethods.CHILDID_SELF))
+        {
+            return;
+        }
         if (eventType == NativeMethods.EVENT_SYSTEM_MOVESIZESTART)
         {
             NativeMethods.PostMessage(window, NativeMethods.WM_CANCELMODE, IntPtr.Zero, IntPtr.Zero);
@@ -958,30 +1304,16 @@ public sealed class ExternalWindowHost : HwndHost
 
     private void ActivateHostedWindow(IntPtr handle)
     {
-        if (IsZOrderSuppressed) return;
+        if (IsZOrderSuppressed || IsClientHung(handle, "activate")) return;
         var root = GetOwnerRoot();
         var foreground = NativeMethods.GetForegroundWindow();
-        if (ReconnectDiagnostics.Active) ReconnectDiagnostics.Write($"activate hwnd=0x{handle.ToInt64():X} owner=0x{root.ToInt64():X} foreground=0x{foreground.ToInt64():X} permitted={foreground == root || foreground == handle}");
-        if (foreground != root && foreground != handle) return;
-        var currentThread = NativeMethods.GetCurrentThreadId();
-        var targetThread = NativeMethods.GetWindowThreadProcessId(handle, out _);
-        if (targetThread != 0 && targetThread != currentThread
-            && NativeMethods.AttachThreadInput(currentThread, targetThread, true))
-        {
-            try
-            {
-                NativeMethods.SetForegroundWindow(handle);
-                NativeMethods.SetActiveWindow(handle);
-                NativeMethods.SetFocus(handle);
-            }
-            finally { NativeMethods.AttachThreadInput(currentThread, targetThread, false); }
-        }
-        else
-        {
-            NativeMethods.SetForegroundWindow(handle);
-            NativeMethods.SetActiveWindow(handle);
-            NativeMethods.SetFocus(handle);
-        }
+        var permitted = IsManagerForegroundWindow(foreground, handle);
+        if (ReconnectDiagnostics.Active) ReconnectDiagnostics.Write($"activate hwnd=0x{handle.ToInt64():X} owner=0x{root.ToInt64():X} foreground=0x{foreground.ToInt64():X} permitted={permitted}");
+        if (!permitted) return;
+        // Avoid cross-process AttachThreadInput + synchronous SetActiveWindow/SetFocus:
+        // coupling input queues lets a stalled client freeze JNest's UI thread.
+        // Because JNest or the hosted client already owns foreground, SetForegroundWindow suffices.
+        NativeMethods.SetForegroundWindow(handle);
     }
 
     private IntPtr GetOwnerRoot() => _hostHandle == IntPtr.Zero
@@ -992,7 +1324,7 @@ public sealed class ExternalWindowHost : HwndHost
     // HSHELL_FLASH 永远不触发；停靠后窗口对系统仍"可见"，标题栏闪烁能正常产生来消息通知。
     private bool ParkWindowOffScreen(IntPtr handle, PopupWindowSnapshot? popupSnapshot = null)
     {
-        if (!NativeMethods.IsWindow(handle)) return false;
+        if (!NativeMethods.IsWindow(handle) || IsClientHung(handle, "park")) return false;
         NativeMethods.GetWindowThreadProcessId(handle, out var parkPid);
         PopupTrace(() => $"wechat-popup-park-enter hwnd={handle} pid={parkPid} current={_currentHandle} minimized={_ownerMinimized}", (int)parkPid);
         HideOwnedLoginDialog(handle, popupSnapshot);
@@ -1129,7 +1461,7 @@ public sealed class ExternalWindowHost : HwndHost
                 return;
             }
             // Both conditions required: recorded and still owned, AND owner is background.
-            if (_currentHandle == record.OwnerHwnd && !_ownerMinimized) { PopupTrace(() => $"wechat-popup-hook-result hwnd={popup} action=ignored-foreground", record.Pid); return; }
+            if (_currentHandle == record.OwnerHwnd && !_ownerMinimized && _modalDialogSuppressionCount == 0) { PopupTrace(() => $"wechat-popup-hook-result hwnd={popup} action=ignored-foreground", record.Pid); return; }
             if (!NativeMethods.IsWindowVisible(popup)) { PopupTrace(() => $"wechat-popup-hook-result hwnd={popup} action=ignored-invisible", record.Pid); return; }
             _updatingDialogs = true;
             try
@@ -1173,10 +1505,13 @@ public sealed class ExternalWindowHost : HwndHost
         finally { _updatingDialogs = false; }
     }
 
-    private void ReleaseOwnedLoginDialog(IntPtr owner)
+    private void ReleaseOwnedLoginDialog(IntPtr owner, bool asyncShow = false)
     {
         if (!_hiddenDialogs.Remove(owner, out var record) || !IsValidOwnedDialog(record)) return;
-        NativeMethods.ShowWindow(record.Hwnd, NativeMethods.SW_SHOW);
+        if (asyncShow)
+            NativeMethods.ShowWindowAsync(record.Hwnd, NativeMethods.SW_SHOW);
+        else
+            NativeMethods.ShowWindow(record.Hwnd, NativeMethods.SW_SHOW);
         LogLoginDialog("show-release", record);
     }
 
@@ -1204,15 +1539,17 @@ public sealed class ExternalWindowHost : HwndHost
     }
 
     // 计算顶层窗口四周不可见的 DWM 缩放边框宽度（Extended Frame Bounds 与窗口矩形之差）。
-    // 这是窗口视觉托管时对齐内容与容器、消除边界溢出的核心数据。
+    // 按窗口实际 DPI 动态放宽上限，适配 200%-300% 高分屏边框厚度。
     private static HostInsets CalculateHostInsets(IntPtr handle, NativeMethods.RECT originalRect)
     {
         if (!NativeMethods.TryGetExtendedFrameBounds(handle, out var frame)) return new HostInsets(0, 0, 0, 0);
+        var dpi = NativeMethods.GetDpiForWindow(handle);
+        var maxInset = Math.Max(20, (int)Math.Ceiling(20.0 * (dpi > 0 ? dpi : 96u) / 96.0));
         return new HostInsets(
-            Math.Clamp(frame.Left - originalRect.Left, 0, 20),
-            Math.Clamp(frame.Top - originalRect.Top, 0, 20),
-            Math.Clamp(originalRect.Right - frame.Right, 0, 20),
-            Math.Clamp(originalRect.Bottom - frame.Bottom, 0, 20));
+            Math.Clamp(frame.Left - originalRect.Left, 0, maxInset),
+            Math.Clamp(frame.Top - originalRect.Top, 0, maxInset),
+            Math.Clamp(originalRect.Right - frame.Right, 0, maxInset),
+            Math.Clamp(originalRect.Bottom - frame.Bottom, 0, maxInset));
     }
 
     private readonly record struct HostInsets(int Left, int Top, int Right, int Bottom);

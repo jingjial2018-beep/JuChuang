@@ -21,12 +21,18 @@ public static class ClientLauncher
     // EV多聊 1.1.9 静态分析中确认的微信 4.x 单实例 Mutex。
     // 只在已经存在微信进程时尝试短时调整 DACL；失败则回退普通启动。
     private const string WeChatInstanceMutexName = "XWeChat_App_Instance_Identity_Mutex_Name";
-    private const uint MutexAllAccess = 0x001F0001;
+    private const uint MutexDaclAccess = 0x00060000; // READ_CONTROL | WRITE_DAC
+    private const uint MutexSyncModifyAccess = 0x00100001; // SYNCHRONIZE | MUTEX_MODIFY_STATE
     private const uint DaclSecurityInformation = 0x00000004;
     private const int SeKernelObject = 6;
     private const uint AclRevision = 2;
     private const int WinWorldSid = 1;
     private const int SecurityMaxSidSize = 68;
+    private static readonly object MutexBypassLock = new();
+    private static readonly string[] AllowedRegistryValueNames =
+    [
+        "", "InstallPath", "InstallLocation", "Path", "ExecutablePath", "WeixinPath", "WeChatPath", "DisplayIcon"
+    ];
 
     public static string? FindWeChatExecutable(string? configuredPath)
     {
@@ -37,16 +43,21 @@ public static class ClientLauncher
 
         foreach (var processName in WeChatProcessNames)
         {
-            foreach (var process in Process.GetProcessesByName(processName))
+            Process[] processes;
+            try { processes = Process.GetProcessesByName(processName); }
+            catch { continue; }
+            string? foundPath = null;
+            try
             {
-                using (process)
+                foreach (var process in processes)
                 {
+                    if (foundPath is not null) continue;
                     try
                     {
                         var runningPath = process.MainModule?.FileName;
-                        if (IsExecutable(runningPath))
+                        if (IsAllowedWeChatExecutablePath(runningPath))
                         {
-                            return runningPath;
+                            foundPath = runningPath;
                         }
                     }
                     catch
@@ -55,6 +66,12 @@ public static class ClientLauncher
                     }
                 }
             }
+            finally
+            {
+                foreach (var process in processes)
+                    process.Dispose();
+            }
+            if (foundPath is not null) return foundPath;
         }
 
         foreach (var registryPath in FindRegistryCandidates())
@@ -123,7 +140,7 @@ public static class ClientLauncher
     {
         try
         {
-            Process.Start(new ProcessStartInfo
+            using var started = Process.Start(new ProcessStartInfo
             {
                 FileName = "whatsapp:",
                 UseShellExecute = true
@@ -131,7 +148,7 @@ public static class ClientLauncher
         }
         catch
         {
-            Process.Start(new ProcessStartInfo
+            using var fallback = Process.Start(new ProcessStartInfo
             {
                 FileName = "explorer.exe",
                 Arguments = "shell:AppsFolder\\5319275A.WhatsAppDesktop_cv1g1gvanyjgm!App",
@@ -150,12 +167,15 @@ public static class ClientLauncher
 
     private static WeChatLaunchResult? TryStartWeChatWithMutexBypass(string executablePath, WeChatLaunchTrace? trace)
     {
+        lock (MutexBypassLock)
+        {
         IntPtr mutexHandle = IntPtr.Zero;
         IntPtr originalSecurityDescriptor = IntPtr.Zero;
         IntPtr originalDacl = IntPtr.Zero;
         IntPtr everyoneSid = IntPtr.Zero;
         IntPtr denyAcl = IntPtr.Zero;
         var daclChanged = false;
+        var unwindingException = false;
         WeChatLaunchResult? launchedResult = null;
         uint restoreFailure = 0;
 
@@ -205,7 +225,9 @@ public static class ClientLauncher
                 return LogBypassFailure("InitializeAcl");
             }
 
-            if (!AddAccessDeniedAce(denyAcl, AclRevision, MutexAllAccess, everyoneSid))
+            // Deny only SYNCHRONIZE | MUTEX_MODIFY_STATE (never READ_CONTROL | WRITE_DAC)
+            // so even if JNest crashes mid-launch, the mutex DACL remains recoverable.
+            if (!AddAccessDeniedAce(denyAcl, AclRevision, MutexSyncModifyAccess, everyoneSid))
             {
                 return LogBypassFailure("AddAccessDeniedAce");
             }
@@ -244,7 +266,11 @@ public static class ClientLauncher
         {
             // Once a process exists, never silently create another one through
             // the normal fallback after a later error.
-            if (launchedResult is not null) throw;
+            if (launchedResult is not null)
+            {
+                unwindingException = true;
+                throw;
+            }
             return LogBypassFailure($"exception:{exception.GetType().Name}");
         }
         finally
@@ -304,9 +330,13 @@ public static class ClientLauncher
             if (restoreFailure != 0)
             {
                 DiagnosticLogService.WriteActivityEvent($"mutex-bypass-restore-failed:{restoreFailure}");
-                throw new Win32Exception(unchecked((int)restoreFailure),
-                    "微信多开已启动，但单实例对象的访问控制未能恢复；请退出微信后重试。");
+                if (!unwindingException)
+                {
+                    throw new Win32Exception(unchecked((int)restoreFailure),
+                        "微信多开已启动，但单实例对象的访问控制未能恢复；请退出微信后重试。");
+                }
             }
+        }
         }
     }
 
@@ -362,7 +392,7 @@ public static class ClientLauncher
     }
 
     internal static IntPtr OpenExistingMutex(string name)
-        => OpenMutexW(MutexAllAccess, false, name);
+        => OpenMutexW(MutexDaclAccess, false, name);
 
     private static bool HasRunningWeChatProcess()
     {
@@ -408,16 +438,17 @@ public static class ClientLauncher
             {
                 foreach (var subKey in subKeys)
                 {
-                    RegistryKey? key = null;
+                    List<string>? discovered = null;
                     try
                     {
-                        key = RegistryKey.OpenBaseKey(hive, view).OpenSubKey(subKey);
+                        using var baseKey = RegistryKey.OpenBaseKey(hive, view);
+                        using var key = baseKey.OpenSubKey(subKey);
                         if (key is null)
                         {
                             continue;
                         }
 
-                        foreach (var valueName in key.GetValueNames())
+                        foreach (var valueName in AllowedRegistryValueNames)
                         {
                             if (key.GetValue(valueName) is not string rawValue || string.IsNullOrWhiteSpace(rawValue))
                             {
@@ -425,30 +456,55 @@ public static class ClientLauncher
                             }
 
                             var value = Environment.ExpandEnvironmentVariables(rawValue.Trim('"'));
+                            discovered ??= [];
                             if (value.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
                             {
-                                yield return value;
+                                discovered.Add(value);
                             }
                             else
                             {
-                                yield return Path.Combine(value, "Weixin.exe");
-                                yield return Path.Combine(value, "WeChat.exe");
+                                discovered.Add(Path.Combine(value, "Weixin.exe"));
+                                discovered.Add(Path.Combine(value, "WeChat.exe"));
                             }
                         }
                     }
-                    finally
+                    catch
                     {
-                        key?.Dispose();
+                        // Registry access may be restricted by policy; fall back to common install paths.
+                    }
+
+                    if (discovered is not null)
+                    {
+                        foreach (var item in discovered)
+                        {
+                            yield return item;
+                        }
                     }
                 }
             }
         }
     }
 
-    private static bool IsExecutable(string? path)
-        => !string.IsNullOrWhiteSpace(path)
-           && path.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)
-           && File.Exists(path);
+    public static bool IsAllowedWeChatExecutablePath(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return false;
+        var trimmed = path.Trim();
+        if (trimmed.StartsWith(@"\\", StringComparison.Ordinal)
+            || trimmed.StartsWith("//", StringComparison.Ordinal)
+            || !Path.IsPathFullyQualified(trimmed))
+            return false;
+        var fileName = Path.GetFileName(trimmed);
+        if (!string.Equals(fileName, "Weixin.exe", StringComparison.OrdinalIgnoreCase)
+            && !string.Equals(fileName, "WeChat.exe", StringComparison.OrdinalIgnoreCase))
+            return false;
+        string fullPath;
+        try { fullPath = Path.GetFullPath(trimmed); }
+        catch { return false; }
+        if (fullPath.StartsWith(@"\\", StringComparison.Ordinal)) return false;
+        return File.Exists(fullPath);
+    }
+
+    private static bool IsExecutable(string? path) => IsAllowedWeChatExecutablePath(path);
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     private struct STARTUPINFO

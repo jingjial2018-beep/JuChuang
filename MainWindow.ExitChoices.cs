@@ -40,7 +40,7 @@ public partial class MainWindow
         {
             if (_isClosing || _clientExitInProgress || _allExitInProgress
                 || Dispatcher.HasShutdownStarted || Dispatcher.HasShutdownFinished
-                || (IsJNestProtected && !_trayExitRequested)) return;
+                || IsJNestProtected) return;
 
             if (GetTopmostHostedModal() is not null)
             {
@@ -84,21 +84,32 @@ public partial class MainWindow
         var height = layout.Height;
         var dialog = new Window
         {
-            Title = title, Owner = this, WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            Title = title, Icon = Icon, Owner = this, WindowStartupLocation = WindowStartupLocation.CenterOwner,
             Width = width, Height = height, MinWidth = width, MaxWidth = width,
             MinHeight = height, MaxHeight = height,
             ResizeMode = ResizeMode.NoResize, ShowInTaskbar = false,
             Background = Brushes.White, FontFamily = FontFamily,
+            UseLayoutRounding = true, SnapsToDevicePixels = true
         };
-        var root = new DockPanel { Margin = new Thickness(18, 15, 18, 14), LastChildFill = true };
+        TextOptions.SetTextFormattingMode(dialog, TextFormattingMode.Display);
+        dialog.PreviewKeyDown += (_, e) =>
+        {
+            if (e.Key == System.Windows.Input.Key.Escape)
+            {
+                e.Handled = true;
+                dialog.Close();
+            }
+        };
+        var root = new DockPanel { Margin = new Thickness(18, 12, 18, 14), LastChildFill = true };
         dialog.Content = root;
         // Keep the button row visible while long names and translated text scroll.
         var lines = message.Split('\n', 2);
+        var buttonSpan = ExitDialogLayout.ButtonWidth(width) * 2 + ExitDialogLayout.ButtonGap(width);
         var textGroup = new StackPanel
         {
             HorizontalAlignment = HorizontalAlignment.Center,
-            Width = Math.Min(isClientConfirmation ? 300 : 320, Math.Max(1, width - (isClientConfirmation ? 120 : 100))),
-            Margin = new Thickness(0, 8, 0, 7)
+            Width = Math.Min(Math.Max(buttonSpan, isClientConfirmation ? 304 : 352), Math.Max(1, width - 44)),
+            Margin = new Thickness(0, 4, 0, 8)
         };
         var textScroll = new ScrollViewer
         {
@@ -108,24 +119,48 @@ public partial class MainWindow
             Focusable = false
         };
         root.Children.Add(textScroll);
+        var textBrush = new SolidColorBrush(Color.FromRgb(0x17, 0x19, 0x1D));
         textGroup.Children.Add(new TextBlock
         {
-            Text = lines[0], TextAlignment = isClientConfirmation ? TextAlignment.Left : TextAlignment.Center,
+            Text = lines[0], TextAlignment = TextAlignment.Left,
             TextWrapping = TextWrapping.Wrap,
-            FontSize = 15, LineHeight = 23,
-            Foreground = new SolidColorBrush(Color.FromRgb(45, 50, 56)),
-            Margin = new Thickness(0, 0, 0, 7)
+            FontSize = 16, FontWeight = FontWeights.SemiBold, LineHeight = 24,
+            Foreground = textBrush,
+            Margin = new Thickness(0, 0, 0, 6)
         });
         if (lines.Length > 1)
         {
-            textGroup.Children.Add(new TextBlock
+            var bodyText = isClientConfirmation ? lines[1].Replace("\n", "") : lines[1];
+            var bodyBlock = new TextBlock
             {
-                Text = isClientConfirmation ? lines[1].Replace("\n", "") : lines[1],
                 TextAlignment = TextAlignment.Left,
                 TextWrapping = TextWrapping.Wrap,
-                FontSize = 13.5, LineHeight = 22,
-                Foreground = new SolidColorBrush(Color.FromRgb(45, 50, 56))
-            });
+                FontSize = 13.5, LineHeight = 20,
+                Foreground = textBrush
+            };
+            var bodyLines = bodyText.Split('\n');
+            for (var i = 0; i < bodyLines.Length; i++)
+            {
+                if (i > 0) bodyBlock.Inlines.Add(new System.Windows.Documents.LineBreak());
+                var line = bodyLines[i];
+                var colonIndex = line.IndexOf('：');
+                if (!isClientConfirmation && colonIndex > 0)
+                {
+                    var prefix = line[..(colonIndex + 1)];
+                    var rest = line[(colonIndex + 1)..];
+                    bodyBlock.Inlines.Add(new System.Windows.Documents.Run(prefix)
+                    {
+                        FontWeight = FontWeights.SemiBold,
+                        Foreground = textBrush
+                    });
+                    bodyBlock.Inlines.Add(new System.Windows.Documents.Run(rest) { Foreground = textBrush });
+                }
+                else
+                {
+                    bodyBlock.Inlines.Add(new System.Windows.Documents.Run(line) { Foreground = textBrush });
+                }
+            }
+            textGroup.Children.Add(bodyBlock);
         }
         return dialog;
     }
@@ -145,14 +180,15 @@ public partial class MainWindow
     private bool ShowExitConfirmation(string name, int pid, int affected)
     {
         var dialog = CreateExitDialog("退出客户端",
-            $"确定退出“{name}”吗？\n将结束 {name} 进程并退出登录，\n未保存的内容可能丢失。"
-            + (affected > 1 ? $"\n该进程关联的 {affected} 个账号项都会退出。" : ""), showWarning: false, isClientConfirmation: true);
+            $"确定退出“{name}”吗？\n关闭后该账号将停止运行，未发出的内容或传输中的文件可能中断。"
+            + (affected > 1 ? $"该进程关联的 {affected} 个账号项都会退出。" : ""), showWarning: false, isClientConfirmation: true);
         var result = false;
         var stacked = ExitDialogLayout.StackButtons(dialog.Width);
         var buttons = new StackPanel { Orientation = stacked ? Orientation.Vertical : Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center };
         DockPanel.SetDock(buttons, Dock.Bottom);
         ((DockPanel)dialog.Content).Children.Insert(0, buttons);
         var reconsider = CreateExitButton("我再想想");
+        reconsider.IsCancel = true;
         reconsider.Margin = stacked ? new Thickness(0, 0, 0, ExitDialogLayout.ButtonGap(dialog.Width)) : new Thickness(0, 0, ExitDialogLayout.ButtonGap(dialog.Width), 0);
         reconsider.Click += (_, _) => dialog.Close();
         var confirm = CreateExitButton("确认退出", destructive: true);
@@ -167,7 +203,7 @@ public partial class MainWindow
     private ExitChoice ShowExitChoice()
     {
         var dialog = CreateExitDialog("退出 JNest",
-            "请选择退出方式\n仅退出 JNest：恢复客户端独立窗口并保持运行。\n全部退出：结束当前管理的微信与 WhatsApp 进程。", showWarning: false);
+            "请选择退出方式\n仅退出 JNest：关闭本软件，已接入的客户端恢复为独立窗口继续运行\n全部退出：关闭本软件和所有已托管的客户端", showWarning: false);
         var result = ExitChoice.Cancel;
         var stacked = ExitDialogLayout.StackButtons(dialog.Width);
         var buttons = new StackPanel { Orientation = stacked ? Orientation.Vertical : Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center };
@@ -193,6 +229,8 @@ public partial class MainWindow
         DockPanel.SetDock(buttons, Dock.Bottom);
         ((DockPanel)dialog.Content).Children.Insert(0, buttons);
         var confirm = CreateExitButton("确定");
+        confirm.IsDefault = true;
+        confirm.IsCancel = true;
         confirm.Width = ExitDialogLayout.ButtonWidth(dialog.Width);
         confirm.Click += (_, _) => dialog.Close();
         buttons.Children.Add(confirm);
@@ -231,13 +269,22 @@ public partial class MainWindow
                     || TryGetProcessStartUtcTicks(entry.ProcessId) != entry.ProcessStartUtcTicks)
                     throw new InvalidOperationException($"无法验证“{entry.DisplayName}”（PID {entry.ProcessId}）");
                 var process = Process.GetProcessById(entry.ProcessId);
-                if (process.HasExited || process.StartTime.ToUniversalTime().Ticks != entry.ProcessStartUtcTicks.Value
-                    || !WindowBelongsToProcess(entry.Handle, entry.ProcessId))
+                try
                 {
-                    process.Dispose();
-                    throw new InvalidOperationException($"“{entry.DisplayName}”进程状态已变化（PID {entry.ProcessId}）");
+                    if (process.HasExited || process.StartTime.ToUniversalTime().Ticks != entry.ProcessStartUtcTicks.Value
+                        || !WindowBelongsToProcess(entry.Handle, entry.ProcessId))
+                    {
+                        process.Dispose();
+                        throw new InvalidOperationException($"“{entry.DisplayName}”进程状态已变化（PID {entry.ProcessId}）");
+                    }
+                    validated.Add((process, entry.Handle));
                 }
-                validated.Add((process, entry.Handle));
+                catch
+                {
+                    if (!validated.Any(item => ReferenceEquals(item.Process, process)))
+                        process.Dispose();
+                    throw;
+                }
             }
             foreach (var target in validated)
             {
@@ -298,7 +345,7 @@ public partial class MainWindow
         catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception
             or ArgumentException or System.UnauthorizedAccessException)
         {
-            ReconnectDiagnostics.Write($"exit all validation failed total={targets.Length} error={ex.GetType().Name} {ex.Message}");
+            ReconnectDiagnostics.Write($"exit all validation failed total={targets.Length} error={ex.GetType().Name}");
             ClearTemporaryStatus();
             ShowOwnedMessageBox(
                 $"全部退出未完成：进程身份验证失败，未请求结束任何进程。\nJNest 将保持运行，请检查客户端状态。\n" + ex.Message,
