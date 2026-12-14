@@ -576,6 +576,15 @@
                              （无留白/无边框/无圆角/无投影）。窗口左右紧贴侧栏与外壳，
                              视觉上作为界面的一部分存在，而非悬浮的独立卡片。 -->
                         <controls:ExternalWindowHost x:Name="WindowHost" Visibility="Collapsed" />
+                        <!-- 镂空外壳圆角抗锯齿描边：仅在嵌入窗口可见时显示，覆盖 GDI 区域边缘 -->
+                        <Border x:Name="HolePunchFrameBorder"
+                                IsHitTestVisible="False"
+                                CornerRadius="8"
+                                BorderBrush="#D5D9DE"
+                                BorderThickness="1"
+                                SnapsToDevicePixels="False"
+                                Panel.ZIndex="10"
+                                Visibility="{Binding Visibility, ElementName=WindowHost}" />
                         <Grid x:Name="EmptyState" Background="{StaticResource UnifiedWorkspaceBrush}">
                             <StackPanel Width="420" HorizontalAlignment="Center" VerticalAlignment="Center">
                                 <Border Width="56" Height="56" Background="#EAF2FF" CornerRadius="16">

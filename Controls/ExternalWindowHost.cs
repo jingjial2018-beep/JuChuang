@@ -738,7 +738,16 @@ public sealed class ExternalWindowHost : HwndHost
             : NativeMethods.CreateRectRgn(0, 0, ownerRect.Width, ownerRect.Height);
         if (outerRgn == IntPtr.Zero) return;
 
-        var holeRgn = NativeMethods.CreateRectRgn(holeL, holeT, holeR, holeB);
+        // Inset the cutout by the 1-DIP anti-aliased WPF border so the GDI region edge
+        // sits cleanly behind the smooth rounded stroke (outer radius 8 DIP -> inner radius 7 DIP).
+        var borderPx = Math.Max(1, (int)Math.Round(1.0 * scale));
+        var innerL = Math.Min(holeR, holeL + borderPx);
+        var innerT = Math.Min(holeB, holeT + borderPx);
+        var innerR = Math.Max(innerL + 1, holeR - borderPx);
+        var innerB = Math.Max(innerT + 1, holeB - borderPx);
+        var innerDiameter = Math.Max(2, (int)Math.Round(14.0 * scale));
+        var holeRgn = NativeMethods.CreateRoundRectRgn(
+            innerL, innerT, innerR + 1, innerB + 1, innerDiameter, innerDiameter);
         if (holeRgn == IntPtr.Zero)
         {
             NativeMethods.DeleteObject(outerRgn);
