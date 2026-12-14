@@ -127,7 +127,7 @@ public partial class MainWindow
             try
             {
                 var dialog = GetTopmostHostedModal();
-                if (dialog is null || _isClosing || WindowState == WindowState.Minimized) return;
+                if (dialog is null || _isClosing || IsManagerMinimizedOrHidden) return;
                 var dialogHwnd = new WindowInteropHelper(dialog).Handle;
                 var ownerHwnd = new WindowInteropHelper(this).Handle;
                 if (dialogHwnd == IntPtr.Zero || ownerHwnd == IntPtr.Zero
@@ -346,7 +346,9 @@ public partial class MainWindow
                     && point.Y >= _guardTop && point.Y < _guardBottom)
                 {
                     var foreground = NativeMethods.GetForegroundWindow();
-                    if (foreground == _guardedClient || foreground == _guardedOwner)
+                    var anchorHandle = _taskbarAnchorHandle;
+                    if (foreground == _guardedClient || foreground == _guardedOwner
+                        || (anchorHandle != IntPtr.Zero && foreground == anchorHandle))
                     {
                         // Confirm the physical pointer hits the guarded client or manager,
                         // not a separate popup/image-viewer window floating above the corner.

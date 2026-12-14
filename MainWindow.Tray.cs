@@ -238,11 +238,11 @@ public partial class MainWindow
         if (_trayMenu is not null) _trayMenu.IsOpen = false;
         if (_taskbarAnchor is not null)
         {
+            _isAnchorMinimized = false;
             _taskbarAnchor.ShowInTaskbar = true;
             _taskbarAnchor.Show();
             if (_taskbarAnchor.WindowState == WindowState.Minimized)
                 _taskbarAnchor.WindowState = WindowState.Normal;
-            _isAnchorMinimized = false;
         }
         else
         {

@@ -840,8 +840,23 @@ public static partial class WeChatProfileService
                 SHA256.HashData(Encoding.UTF8.GetBytes(identity)))
             .ToLowerInvariant()[..24] + extension;
         var destination = Path.Combine(cacheRoot, fileName);
-
-        File.WriteAllBytes(destination, image);
+        var tempPath = $"{destination}.{Environment.ProcessId}.{Guid.NewGuid():N}.tmp";
+        try
+        {
+            File.WriteAllBytes(tempPath, image);
+            File.Move(tempPath, destination, overwrite: true);
+        }
+        finally
+        {
+            try
+            {
+                if (File.Exists(tempPath)) File.Delete(tempPath);
+            }
+            catch
+            {
+                // Best-effort cleanup of temp file.
+            }
+        }
         return destination;
     }
 
@@ -1234,22 +1249,31 @@ public static partial class WeChatProfileService
             aes.Key = aesKey;
 
             var page = new byte[PageSize];
+            var decryptedPage = new byte[PageSize];
             var pageNumber = 1;
-            while (true)
+            try
             {
-                Array.Clear(page);
-                var bytesRead = ReadExact(input, page);
-                if (bytesRead == 0)
+                while (true)
                 {
-                    break;
-                }
+                    Array.Clear(page);
+                    var bytesRead = ReadExact(input, page);
+                    if (bytesRead == 0)
+                    {
+                        break;
+                    }
 
-                output.Write(DecryptPage(aes, key.Length == 48, page, pageNumber));
-                pageNumber++;
-                if (bytesRead < PageSize)
-                {
-                    break;
+                    DecryptPage(aes, key.Length == 48, page, pageNumber, decryptedPage);
+                    output.Write(decryptedPage);
+                    pageNumber++;
+                    if (bytesRead < PageSize)
+                    {
+                        break;
+                    }
                 }
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(decryptedPage);
             }
         }
         finally
@@ -1260,8 +1284,15 @@ public static partial class WeChatProfileService
 
     private static byte[] DecryptPage(Aes aes, bool preserveFirstPageHeader, byte[] page, int pageNumber)
     {
-        var iv = page.AsSpan(PageSize - ReserveSize, 16);
         var output = new byte[PageSize];
+        DecryptPage(aes, preserveFirstPageHeader, page, pageNumber, output);
+        return output;
+    }
+
+    private static void DecryptPage(Aes aes, bool preserveFirstPageHeader, byte[] page, int pageNumber, byte[] output)
+    {
+        Array.Clear(output, 0, output.Length);
+        var iv = page.AsSpan(PageSize - ReserveSize, 16);
         int encryptedOffset;
         int encryptedLength;
 
@@ -1284,12 +1315,11 @@ public static partial class WeChatProfileService
             encryptedLength = PageSize - ReserveSize;
         }
 
-        aes.IV = iv.ToArray();
-        using var decryptor = aes.CreateDecryptor();
-        var decrypted = decryptor.TransformFinalBlock(page, encryptedOffset, encryptedLength);
-        decrypted.CopyTo(output, encryptedOffset);
-        CryptographicOperations.ZeroMemory(decrypted);
-        return output;
+        aes.DecryptCbc(
+            page.AsSpan(encryptedOffset, encryptedLength),
+            iv,
+            output.AsSpan(encryptedOffset, encryptedLength),
+            PaddingMode.None);
     }
 
     private readonly record struct WalMergeResult(int AppliedFrames, bool OutputModified, bool Failed);
@@ -1582,7 +1612,7 @@ public static partial class WeChatProfileService
         }
         finally
         {
-            ArrayPool<byte>.Shared.Return(scanBuffer);
+            ArrayPool<byte>.Shared.Return(scanBuffer, clearArray: true);
         }
         return hits;
     }
@@ -1687,7 +1717,7 @@ public static partial class WeChatProfileService
         }
         finally
         {
-            ArrayPool<byte>.Shared.Return(scanBuffer);
+            ArrayPool<byte>.Shared.Return(scanBuffer, clearArray: true);
         }
         return hits;
     }

@@ -438,29 +438,46 @@ public static class ClientLauncher
             {
                 foreach (var subKey in subKeys)
                 {
-                    using var baseKey = RegistryKey.OpenBaseKey(hive, view);
-                    using var key = baseKey.OpenSubKey(subKey);
-                    if (key is null)
+                    List<string>? discovered = null;
+                    try
                     {
-                        continue;
-                    }
-
-                    foreach (var valueName in AllowedRegistryValueNames)
-                    {
-                        if (key.GetValue(valueName) is not string rawValue || string.IsNullOrWhiteSpace(rawValue))
+                        using var baseKey = RegistryKey.OpenBaseKey(hive, view);
+                        using var key = baseKey.OpenSubKey(subKey);
+                        if (key is null)
                         {
                             continue;
                         }
 
-                        var value = Environment.ExpandEnvironmentVariables(rawValue.Trim('"'));
-                        if (value.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+                        foreach (var valueName in AllowedRegistryValueNames)
                         {
-                            yield return value;
+                            if (key.GetValue(valueName) is not string rawValue || string.IsNullOrWhiteSpace(rawValue))
+                            {
+                                continue;
+                            }
+
+                            var value = Environment.ExpandEnvironmentVariables(rawValue.Trim('"'));
+                            discovered ??= [];
+                            if (value.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+                            {
+                                discovered.Add(value);
+                            }
+                            else
+                            {
+                                discovered.Add(Path.Combine(value, "Weixin.exe"));
+                                discovered.Add(Path.Combine(value, "WeChat.exe"));
+                            }
                         }
-                        else
+                    }
+                    catch
+                    {
+                        // Registry access may be restricted by policy; fall back to common install paths.
+                    }
+
+                    if (discovered is not null)
+                    {
+                        foreach (var item in discovered)
                         {
-                            yield return Path.Combine(value, "Weixin.exe");
-                            yield return Path.Combine(value, "WeChat.exe");
+                            yield return item;
                         }
                     }
                 }

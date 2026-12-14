@@ -19,7 +19,7 @@ public partial class MainWindow
         try
         {
             var icon = new Icon(path);
-            var hwnd = new WindowInteropHelper(this).Handle;
+            var hwnd = GetTaskbarWindowHandle();
             if (hwnd == IntPtr.Zero) { icon.Dispose(); return; }
             SendMessage(hwnd, 0x0080, new IntPtr(1), icon.Handle);
             _taskbarLargeIcon?.Dispose();

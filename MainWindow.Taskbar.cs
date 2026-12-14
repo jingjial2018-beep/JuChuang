@@ -18,6 +18,9 @@ public partial class MainWindow
     private bool _anchorClosingByHost;
     private bool _isAnchorMinimized;
 
+    private bool IsManagerMinimizedOrHidden
+        => _isAnchorMinimized || WindowState == WindowState.Minimized || !IsVisible;
+
     private IntPtr GetTaskbarWindowHandle()
         => _taskbarAnchorHandle != IntPtr.Zero
             ? _taskbarAnchorHandle
@@ -62,7 +65,23 @@ public partial class MainWindow
         anchor.Activated += (_, _) =>
         {
             if (_isClosing || _isAnchorMinimized || !IsVisible) return;
+            if (IsJNestProtected)
+            {
+                Activate();
+                LockPasswordInput.Focus();
+                return;
+            }
+            if (GetTopmostHostedModal() is not null)
+            {
+                RestoreHostedModalFromUserClick();
+                return;
+            }
             WindowHost.EnsureShellAboveClient();
+            TriggerForegroundBadgeCalibration();
+            if (SelectedEntry is { IsAttached: true })
+                WindowHost.ActivateCurrentWindow();
+            else
+                Activate();
         };
         anchor.Closing += (_, e) =>
         {
@@ -95,13 +114,17 @@ public partial class MainWindow
         }
 
         WindowHost.SetTaskbarAnchorHandle(_taskbarAnchorHandle);
-        SyncTaskbarAnchorBounds();
+        SyncTaskbarAnchorBounds(ignoreVisibility: true);
         UpdateTaskbarUnreadOverlay();
     }
 
     private void HandleTaskbarAnchorStateChanged()
     {
         if (_taskbarAnchor is null || _isClosing) return;
+        if (_taskbarAnchor.WindowState == WindowState.Maximized)
+        {
+            _taskbarAnchor.WindowState = WindowState.Normal;
+        }
         var isMinimized = _taskbarAnchor.WindowState == WindowState.Minimized;
         if (isMinimized == _isAnchorMinimized) return;
         _isAnchorMinimized = isMinimized;
@@ -115,10 +138,6 @@ public partial class MainWindow
             return;
         }
 
-        if (_taskbarAnchor.WindowState == WindowState.Maximized)
-        {
-            _taskbarAnchor.WindowState = WindowState.Normal;
-        }
         Show();
         SyncTaskbarAnchorBounds();
         WindowHost.HandleOwnerWindowStateChanged(false);
@@ -131,14 +150,26 @@ public partial class MainWindow
             SyncTaskbarAnchorBounds();
             WindowHost.UpdateOverlayBounds();
             if (_windowsUnlockRecoveryPending) QueueWindowsSessionUnlockRecovery();
-            if (!_isTitleBarInteraction && !_exitChoicePending) WindowHost.ActivateCurrentWindow();
+            if (IsJNestProtected)
+            {
+                Activate();
+                LockPasswordInput.Focus();
+            }
+            else if (GetTopmostHostedModal() is not null)
+            {
+                RestoreHostedModalFromUserClick();
+            }
+            else if (!_isTitleBarInteraction && !_exitChoicePending)
+            {
+                WindowHost.ActivateCurrentWindow();
+            }
         }));
     }
 
-    private void SyncTaskbarAnchorBounds()
+    private void SyncTaskbarAnchorBounds(bool ignoreVisibility = false)
     {
         if (_taskbarAnchor is null || _taskbarAnchorHandle == IntPtr.Zero
-            || _isAnchorMinimized || !IsVisible)
+            || _isAnchorMinimized || (!ignoreVisibility && !IsVisible))
         {
             return;
         }

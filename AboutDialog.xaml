@@ -18,7 +18,8 @@
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
         <StackPanel Grid.Row="0" Orientation="Horizontal">
-            <Image Source="Assets/app-logo.png" Width="56" Height="56" Stretch="Uniform" Margin="0,0,16,0"/>
+            <Image Source="Assets/app-logo.png" Width="56" Height="56" Stretch="Uniform"
+                   RenderOptions.BitmapScalingMode="HighQuality" Margin="0,0,16,0"/>
             <StackPanel VerticalAlignment="Center">
                 <TextBlock Text="JNest" FontSize="23" FontWeight="SemiBold" Foreground="#182230"/>
                 <TextBlock Text="本地多账号窗口管理工具" FontSize="12.5" Foreground="#667085" Margin="0,2,0,0"/>
@@ -42,7 +43,7 @@
             <TextBlock x:Name="WindowsPlatformText" Text="Windows 11 · 64 位" FontSize="11.5" Foreground="#98A2B3" VerticalAlignment="Center"/>
             <Button x:Name="AboutConfirmButton" Content="确定" Width="112" Height="40" HorizontalAlignment="Right"
                     Style="{StaticResource AboutConfirmStyle}"
-                    IsDefault="True" Click="Close_Click"/>
+                    IsDefault="True" IsCancel="True" Click="Close_Click"/>
         </Grid>
     </Grid>
 </Window>

@@ -223,11 +223,13 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         DiagnosticLogService.WriteActivityEvent("shutdown-cleanup-start");
         RestoreWeChatLoginPrompts();
         _isClosing = true;
-        CloseTaskbarAnchor();
         // A XAML/constructor startup failure can close this window before its
         // hosted controls and timer fields have been initialized.
         if (WindowHost is null || _scanTimer is null)
+        {
+            CloseTaskbarAnchor();
             return;
+        }
         AppSettings.SaveProblem -= OnSettingsSaveProblem;
         StopNativeCaptionGuard();
         EndTrayMenuDismissTracking();
@@ -267,10 +269,19 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         try
         {
             WindowHost.DetachAll();
+            WindowHost.SetTaskbarAnchorHandle(IntPtr.Zero);
+            var shellHandle = new WindowInteropHelper(this).Handle;
+            if (shellHandle != IntPtr.Zero
+                && NativeMethods.GetWindow(shellHandle, NativeMethods.GW_OWNER) != IntPtr.Zero)
+            {
+                NativeMethods.SetWindowLongPtr(shellHandle, NativeMethods.GWLP_HWNDPARENT, IntPtr.Zero);
+            }
+            CloseTaskbarAnchor();
             DiagnosticLogService.WriteActivityEvent("shutdown-cleanup-completed");
         }
         catch (Exception exception)
         {
+            CloseTaskbarAnchor();
             DiagnosticLogService.WriteErrorEvent("shutdown-detach", exception);
             throw;
         }
@@ -383,6 +394,12 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         }
         UpdateMaximizeGlyph();
         var isMinimized = WindowState == WindowState.Minimized;
+        if (isMinimized && _taskbarAnchor is not null && _taskbarAnchor.WindowState != WindowState.Minimized)
+        {
+            WindowState = WindowState.Normal;
+            MinimizeManagerWindow();
+            return;
+        }
 
         // 最小化时看不到时钟，暂停每秒刷新；恢复时立即补一次。
         if (isMinimized)
@@ -1050,12 +1067,13 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             var removedDetachedProcesses = _removedDetachedProcesses.ToHashSet();
             var selfTestTargetProcessId = _selfTestTargetProcessId;
             var managerOwner = GetTaskbarWindowHandle();
+            var shellOwner = new WindowInteropHelper(this).Handle;
             var managedWindows = CaptureManagedDiscoveryWindows();
             var launchTrace = _activeWeChatLaunchTrace;
             var scanResult = await Task.Run(() =>
             {
                 var discoveredCandidates = ClientWindowDiscovery.FindClientWindows(
-                        selfTestTargetProcessId, managerOwner, managedWindows)
+                        selfTestTargetProcessId, managerOwner, managedWindows, shellOwner)
                     .Where(candidate => !dismissedHandles.Contains(candidate.Handle)
                         && !((candidate.ProcessStartUtcTicks ?? TryGetProcessStartUtcTicks(candidate.ProcessId)) is { } start
                             && removedDetachedProcesses.Contains((candidate.ProcessId, start))))
@@ -1732,7 +1750,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         var entry = SelectedEntry;
         if (entry is null)
         {
-            SetEmptyState("还没有接入客户端窗口", "点击顶部“添加微信”或“添加 WhatsApp”，程序会自动发现并嵌入本地客户端。");
+            SetEmptyState("还没有接入客户端窗口", "点击右上角菜单中的“添加微信”或“添加 WhatsApp”，程序会自动发现并嵌入本地客户端。");
             CurrentTitleText.Text = "等待客户端";
             CurrentStatusText.Text = "尚未接入";
             CurrentStatusDot.Fill = new SolidColorBrush(Color.FromRgb(148, 163, 184));
@@ -1937,10 +1955,11 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
         var selfTestTargetProcessId = _selfTestTargetProcessId;
         var managerOwner = GetTaskbarWindowHandle();
+        var shellOwner = new WindowInteropHelper(this).Handle;
         var managedWindows = CaptureManagedDiscoveryWindows();
         var scanResult = await Task.Run(() =>
         {
-            var candidates = ClientWindowDiscovery.FindClientWindows(selfTestTargetProcessId, managerOwner, managedWindows);
+            var candidates = ClientWindowDiscovery.FindClientWindows(selfTestTargetProcessId, managerOwner, managedWindows, shellOwner);
             var accounts = ClientMetadataService.ResolveWeChatAccounts(candidates);
             return (Candidates: candidates, Accounts: accounts);
         });
@@ -2972,6 +2991,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             _isTitleBarInteraction = false;
             _ = Dispatcher.BeginInvoke(DispatcherPriority.ContextIdle, new Action(() =>
             {
+                SyncTaskbarAnchorBounds();
                 WindowHost.UpdateOverlayBounds();
             }));
         }

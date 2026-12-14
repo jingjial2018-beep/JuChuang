@@ -233,7 +233,8 @@
                     </Grid.ColumnDefinitions>
 
                     <StackPanel x:Name="BrandHeaderPanel" Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center" Margin="27,0,0,0">
-                        <Image Source="Assets/app-logo.png" Width="30" Height="30" Stretch="Uniform" />
+                        <Image Source="Assets/app-logo.png" Width="30" Height="30" Stretch="Uniform"
+                               RenderOptions.BitmapScalingMode="HighQuality" />
                         <TextBlock Text="JNest" Margin="10,0,0,0" FontSize="17" FontWeight="SemiBold"
                                    Foreground="{StaticResource PrimaryTextBrush}" VerticalAlignment="Center" />
                     </StackPanel>
@@ -596,7 +597,7 @@
                                            FontSize="16" FontWeight="SemiBold" Foreground="{StaticResource PrimaryTextBrush}"
                                            TextAlignment="Center" />
                                 <TextBlock x:Name="EmptyStateDescription"
-                                           Text="点击顶部“添加微信”，程序会自动发现并嵌入本地客户端。"
+                                           Text="点击右上角菜单中的“添加微信”，程序会自动发现并嵌入本地客户端。"
                                            Margin="0,8,0,0" FontSize="12" Foreground="{StaticResource SecondaryTextBrush}"
                                            TextWrapping="Wrap" TextAlignment="Center" LineHeight="20" />
                             </StackPanel>
@@ -633,8 +634,15 @@
                             VerticalAlignment="Center">
                     <Border Width="64" Height="64" Background="#E7EBF0"
                             CornerRadius="32" HorizontalAlignment="Center">
-                        <TextBlock Text="🔒" FontSize="30" HorizontalAlignment="Center"
-                                   VerticalAlignment="Center"/>
+                        <Viewbox Width="28" Height="28" HorizontalAlignment="Center" VerticalAlignment="Center">
+                            <Grid Width="20" Height="20">
+                                <Path Data="M5,9 V6 A5,5 0 0 1 15,6 V9 M5,9 H15 Q17,9 17,11 V17 Q17,19 15,19 H5 Q3,19 3,17 V11 Q3,9 5,9 Z"
+                                      Stroke="#263041" StrokeThickness="1.5" StrokeLineJoin="Round"
+                                      StrokeStartLineCap="Round" StrokeEndLineCap="Round" Fill="Transparent"/>
+                                <Path Data="M10,13 V15.2" Stroke="#263041" StrokeThickness="1.55"
+                                      StrokeStartLineCap="Round"/>
+                            </Grid>
+                        </Viewbox>
                     </Border>
                     <TextBlock Text="JNest 已锁定" FontSize="27" FontWeight="SemiBold"
                                Foreground="{StaticResource PrimaryTextBrush}"

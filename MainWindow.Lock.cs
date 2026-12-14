@@ -27,7 +27,7 @@ public partial class MainWindow
         // Wait until the desktop and the WPF host have resumed their layout.
         await Task.Delay(350);
         if (_isClosing || generation != _windowsUnlockRecoveryGeneration
-            || IsJNestProtected || WindowState == WindowState.Minimized
+            || IsJNestProtected || IsManagerMinimizedOrHidden
             || SelectedEntry is not { IsAttached: true } entry) return;
 
         _windowsUnlockRecoveryPending = false;
@@ -37,7 +37,7 @@ public partial class MainWindow
         // Let the client repaint its own content after the region/frame update.
         await Task.Delay(900);
         if (_isClosing || generation != _windowsUnlockRecoveryGeneration
-            || IsJNestProtected || WindowState == WindowState.Minimized
+            || IsJNestProtected || IsManagerMinimizedOrHidden
             || !ReferenceEquals(entry, SelectedEntry) || !entry.IsAttached) return;
         WindowHost.RefreshHostedWindow(entry.Handle);
     }

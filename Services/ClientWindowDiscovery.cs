@@ -36,8 +36,9 @@ public static class ClientWindowDiscovery
 
     internal static IReadOnlyList<WindowCandidate> FindClientWindows(
         int? selfTestTargetProcessId, IntPtr managerOwner,
-        IReadOnlyDictionary<IntPtr, ManagedWindowIdentity> managedWindows)
-        => FindClientWindowsCore(selfTestTargetProcessId, null, managerOwner, managedWindows);
+        IReadOnlyDictionary<IntPtr, ManagedWindowIdentity> managedWindows,
+        IntPtr secondaryManagerOwner = default)
+        => FindClientWindowsCore(selfTestTargetProcessId, null, managerOwner, managedWindows, secondaryManagerOwner);
 
     // Explicit recovery and the manual hidden-window check may inspect invisible
     // windows for one known PID. Background discovery remains visible-only.
@@ -49,7 +50,8 @@ public static class ClientWindowDiscovery
     private static IReadOnlyList<WindowCandidate> FindClientWindowsCore(
         int? selfTestTargetProcessId, int? includeHiddenProcessId,
         IntPtr managerOwner = default,
-        IReadOnlyDictionary<IntPtr, ManagedWindowIdentity>? managedWindows = null)
+        IReadOnlyDictionary<IntPtr, ManagedWindowIdentity>? managedWindows = null,
+        IntPtr secondaryManagerOwner = default)
     {
         var candidates = new List<WindowCandidate>();
         var ownProcessId = Environment.ProcessId;
@@ -88,7 +90,10 @@ public static class ClientWindowDiscovery
                 // HWND, PID and process start must all match the UI-thread snapshot.
                 var owner = NativeMethods.GetWindow(handle, NativeMethods.GW_OWNER);
                 ManagedWindowIdentity? identity = null;
-                var isManagedWindow = owner != IntPtr.Zero && owner == managerOwner
+                var ownerMatchesManager = owner != IntPtr.Zero
+                    && (owner == managerOwner
+                        || (secondaryManagerOwner != IntPtr.Zero && owner == secondaryManagerOwner));
+                var isManagedWindow = ownerMatchesManager
                     && managedWindows is not null && managedWindows.TryGetValue(handle, out identity)
                     && identity.ProcessId == processId
                     && processStartUtcTicks == identity.ProcessStartUtcTicks;
@@ -137,7 +142,7 @@ public static class ClientWindowDiscovery
                     kind,
                     role,
                     (long)rect.Width * rect.Height,
-                    TryReadClientVersion(processId, kind),
+                    TryReadClientVersion(processId, kind, processStartUtcTicks),
                     processStartUtcTicks));
             }
             catch
@@ -398,17 +403,26 @@ public static class ClientWindowDiscovery
         }
     }
 
-    private static string? TryReadClientVersion(int processId, ClientKind kind)
+    private static string? TryReadClientVersion(int processId, ClientKind kind, long? knownStartUtcTicks)
     {
         if (kind != ClientKind.WeChat)
         {
             return null;
         }
 
+        if (knownStartUtcTicks.HasValue
+            && VersionCache.TryGetValue(processId, out var quickCached)
+            && quickCached.StartUtc.Ticks == knownStartUtcTicks.Value)
+        {
+            return quickCached.Version;
+        }
+
         try
         {
             using var process = Process.GetProcessById(processId);
-            var startUtc = process.StartTime.ToUniversalTime();
+            var startUtc = knownStartUtcTicks.HasValue
+                ? new DateTime(knownStartUtcTicks.Value, DateTimeKind.Utc)
+                : process.StartTime.ToUniversalTime();
             if (VersionCache.TryGetValue(processId, out var cached)
                 && cached.StartUtc == startUtc)
             {
@@ -455,12 +469,18 @@ public static class ClientWindowDiscovery
             if (now - pair.Value.CachedUtc > TimeSpan.FromMinutes(10))
                 VersionCache.TryRemove(pair.Key, out _);
 
-        foreach (var pair in ProcessNameCache.OrderBy(p => p.Value.CachedUtc)
-                     .Take(Math.Max(0, ProcessNameCache.Count - MaximumProcessNameCacheEntries)))
-            ProcessNameCache.TryRemove(pair.Key, out _);
-        foreach (var pair in VersionCache.OrderBy(p => p.Value.CachedUtc)
-                     .Take(Math.Max(0, VersionCache.Count - MaximumVersionCacheEntries)))
-            VersionCache.TryRemove(pair.Key, out _);
+        if (ProcessNameCache.Count > MaximumProcessNameCacheEntries)
+        {
+            foreach (var pair in ProcessNameCache.OrderBy(p => p.Value.CachedUtc)
+                         .Take(ProcessNameCache.Count - MaximumProcessNameCacheEntries))
+                ProcessNameCache.TryRemove(pair.Key, out _);
+        }
+        if (VersionCache.Count > MaximumVersionCacheEntries)
+        {
+            foreach (var pair in VersionCache.OrderBy(p => p.Value.CachedUtc)
+                         .Take(VersionCache.Count - MaximumVersionCacheEntries))
+                VersionCache.TryRemove(pair.Key, out _);
+        }
     }
 
     internal static (int Names, int Versions) MetadataCacheSizesForTest()
