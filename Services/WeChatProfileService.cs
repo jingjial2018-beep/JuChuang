@@ -285,20 +285,41 @@ public static partial class WeChatProfileService
             // (typically freshly logged-in accounts) only exist inside contact.db-wal.
             // Decrypt those frames and merge them into the decrypted copy so SQLite sees them.
             var walPath = contactDatabase + "-wal";
-            var appliedFrames = File.Exists(walPath)
+            var walResult = File.Exists(walPath)
                 ? MergeDecryptedWal(walPath, decryptedPath, key)
-                : 0;
-            context.WalFramesApplied = appliedFrames;
+                : default;
+            context.WalFramesApplied = walResult.AppliedFrames;
+
+            if (walResult.Failed && walResult.OutputModified)
+            {
+                DiagnosticLogService.WriteDebugEvent("wechat-profile-wal-partial-fallback", processId);
+                context.WalMergeFallback = true;
+                context.WalFramesApplied = 0;
+                DeleteTemporaryDatabase(decryptedPath);
+                DecryptDatabase(contactDatabase, decryptedPath, key);
+                return action(decryptedPath);
+            }
 
             try
             {
-                return action(decryptedPath);
+                var result = action(decryptedPath);
+                if (result is null && walResult.OutputModified)
+                {
+                    DiagnosticLogService.WriteDebugEvent("wechat-profile-wal-null-fallback", processId);
+                    context.ResetFailureForFallback();
+                    context.WalMergeFallback = true;
+                    DeleteTemporaryDatabase(decryptedPath);
+                    DecryptDatabase(contactDatabase, decryptedPath, key);
+                    return action(decryptedPath);
+                }
+                return result;
             }
-            catch (Exception) when (appliedFrames > 0)
+            catch (Exception) when (walResult.OutputModified)
             {
                 // The merged WAL image may be inconsistent (partial frame / torn write).
                 // Fall back to the main database alone instead of failing outright.
                 DiagnosticLogService.WriteDebugEvent("wechat-profile-wal-fallback", processId);
+                context.ResetFailureForFallback();
                 context.WalMergeFallback = true;
                 DeleteTemporaryDatabase(decryptedPath);
                 DecryptDatabase(contactDatabase, decryptedPath, key);
@@ -996,13 +1017,11 @@ public static partial class WeChatProfileService
         try
         {
             var nameAddresses = FindBytes(processHandle, ConfigCipherName);
-            foreach (var nameAddress in nameAddresses)
+            if (nameAddresses.Count > 0)
             {
-                var pair = new byte[16];
-                BitConverter.GetBytes(nameAddress).CopyTo(pair, 0);
-                BitConverter.GetBytes((long)ConfigCipherName.Length).CopyTo(pair, 8);
-
-                foreach (var pairAddress in FindBytes(processHandle, pair))
+                var nameAddressSet = new HashSet<long>(nameAddresses);
+                var pairHits = FindPointerLengthPairs(processHandle, nameAddressSet, ConfigCipherName.Length);
+                foreach (var (pairAddress, nameAddress) in pairHits)
                 {
                     var node = ReadMemory(processHandle, pairAddress - 0x10, 0x50);
                     if (node is null || node.Length < 0x40)
@@ -1041,61 +1060,81 @@ public static partial class WeChatProfileService
                         continue;
                     }
 
-                    for (var index = 0; index < blob.Length; index++)
+                    try
                     {
-                        blob[index] ^= ConfigXorMask[index % ConfigXorMask.Length];
-                    }
-
-                    var decoded = Encoding.ASCII.GetString(blob);
-                    foreach (Match match in HexLiteralRegex().Matches(decoded))
-                    {
-                        var run = match.Groups[1].Value;
-                        foreach (var start in CandidateStarts(run.Length))
+                        for (var index = 0; index < blob.Length; index++)
                         {
-                            if (start + 64 > run.Length)
-                            {
-                                continue;
-                            }
+                            blob[index] ^= ConfigXorMask[index % ConfigXorMask.Length];
+                        }
 
-                            var candidate = Convert.FromHexString(run.AsSpan(start, 64));
-                            if (!IsProbableKey(candidate))
+                        var decoded = Encoding.ASCII.GetString(blob);
+                        foreach (Match match in HexLiteralRegex().Matches(decoded))
+                        {
+                            var run = match.Groups[1].Value;
+                            foreach (var start in CandidateStarts(run.Length))
                             {
-                                CryptographicOperations.ZeroMemory(candidate);
-                                continue;
-                            }
-
-                            for (var pageIndex = 0; pageIndex < firstPages.Count; pageIndex++)
-                            {
-                                if (VerifyKey(candidate, firstPages[pageIndex], explicitSalt: null))
+                                if (start + 64 > run.Length)
                                 {
-                                    if (!verifiedMatches.ContainsKey(pageIndex))
-                                        verifiedMatches[pageIndex] = candidate.ToArray();
+                                    continue;
                                 }
-                            }
 
-                            if (start + 96 <= run.Length)
-                            {
-                                var explicitSalt = Convert.FromHexString(run.AsSpan(start + 64, 32));
-                                for (var pageIndex = 0; pageIndex < firstPages.Count; pageIndex++)
+                                var candidate = Convert.FromHexString(run.AsSpan(start, 64));
+                                try
                                 {
-                                    if (VerifyKey(candidate, firstPages[pageIndex], explicitSalt))
+                                    if (!IsProbableKey(candidate))
                                     {
-                                        var keyWithSalt = new byte[48];
-                                        candidate.CopyTo(keyWithSalt, 0);
-                                        explicitSalt.CopyTo(keyWithSalt, 32);
-                                        CryptographicOperations.ZeroMemory(candidate);
-                                        CryptographicOperations.ZeroMemory(explicitSalt);
-                                        if (!verifiedMatches.ContainsKey(pageIndex))
-                                            verifiedMatches[pageIndex] = keyWithSalt.ToArray();
-                                        CryptographicOperations.ZeroMemory(keyWithSalt);
+                                        continue;
+                                    }
+
+                                    for (var pageIndex = 0; pageIndex < firstPages.Count; pageIndex++)
+                                    {
+                                        if (VerifyKey(candidate, firstPages[pageIndex], explicitSalt: null))
+                                        {
+                                            if (!verifiedMatches.ContainsKey(pageIndex))
+                                                verifiedMatches[pageIndex] = candidate.ToArray();
+                                        }
+                                    }
+
+                                    if (start + 96 <= run.Length)
+                                    {
+                                        var explicitSalt = Convert.FromHexString(run.AsSpan(start + 64, 32));
+                                        try
+                                        {
+                                            for (var pageIndex = 0; pageIndex < firstPages.Count; pageIndex++)
+                                            {
+                                                if (VerifyKey(candidate, firstPages[pageIndex], explicitSalt))
+                                                {
+                                                    var keyWithSalt = new byte[48];
+                                                    candidate.CopyTo(keyWithSalt, 0);
+                                                    explicitSalt.CopyTo(keyWithSalt, 32);
+                                                    if (!verifiedMatches.ContainsKey(pageIndex))
+                                                        verifiedMatches[pageIndex] = keyWithSalt.ToArray();
+                                                    CryptographicOperations.ZeroMemory(keyWithSalt);
+                                                }
+                                            }
+                                        }
+                                        finally
+                                        {
+                                            CryptographicOperations.ZeroMemory(explicitSalt);
+                                        }
                                     }
                                 }
+                                finally
+                                {
+                                    CryptographicOperations.ZeroMemory(candidate);
+                                }
 
-                                CryptographicOperations.ZeroMemory(explicitSalt);
+                                if (firstPages.Count == 1 && verifiedMatches.Count == 1)
+                                {
+                                    var sole = verifiedMatches.Single();
+                                    return (sole.Key, sole.Value);
+                                }
                             }
-
-                            CryptographicOperations.ZeroMemory(candidate);
                         }
+                    }
+                    finally
+                    {
+                        CryptographicOperations.ZeroMemory(blob);
                     }
                 }
             }
@@ -1186,29 +1225,41 @@ public static partial class WeChatProfileService
             FileShare.ReadWrite | FileShare.Delete);
         using var output = new FileStream(destinationPath, FileMode.CreateNew, FileAccess.Write, FileShare.None);
 
-        var page = new byte[PageSize];
-        var pageNumber = 1;
-        while (true)
+        var aesKey = key.AsSpan(0, 32).ToArray();
+        try
         {
-            Array.Clear(page);
-            var bytesRead = ReadExact(input, page);
-            if (bytesRead == 0)
-            {
-                break;
-            }
+            using var aes = Aes.Create();
+            aes.Mode = CipherMode.CBC;
+            aes.Padding = PaddingMode.None;
+            aes.Key = aesKey;
 
-            output.Write(DecryptPage(key, page, pageNumber));
-            pageNumber++;
-            if (bytesRead < PageSize)
+            var page = new byte[PageSize];
+            var pageNumber = 1;
+            while (true)
             {
-                break;
+                Array.Clear(page);
+                var bytesRead = ReadExact(input, page);
+                if (bytesRead == 0)
+                {
+                    break;
+                }
+
+                output.Write(DecryptPage(aes, key.Length == 48, page, pageNumber));
+                pageNumber++;
+                if (bytesRead < PageSize)
+                {
+                    break;
+                }
             }
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(aesKey);
         }
     }
 
-    private static byte[] DecryptPage(byte[] keyMaterial, byte[] page, int pageNumber)
+    private static byte[] DecryptPage(Aes aes, bool preserveFirstPageHeader, byte[] page, int pageNumber)
     {
-        var key = keyMaterial.AsSpan(0, 32);
         var iv = page.AsSpan(PageSize - ReserveSize, 16);
         var output = new byte[PageSize];
         int encryptedOffset;
@@ -1218,7 +1269,7 @@ public static partial class WeChatProfileService
         {
             encryptedOffset = 16;
             encryptedLength = PageSize - ReserveSize - 16;
-            if (keyMaterial.Length == 48)
+            if (preserveFirstPageHeader)
             {
                 page.AsSpan(0, 16).CopyTo(output);
             }
@@ -1233,10 +1284,6 @@ public static partial class WeChatProfileService
             encryptedLength = PageSize - ReserveSize;
         }
 
-        using var aes = Aes.Create();
-        aes.Mode = CipherMode.CBC;
-        aes.Padding = PaddingMode.None;
-        aes.Key = key.ToArray();
         aes.IV = iv.ToArray();
         using var decryptor = aes.CreateDecryptor();
         var decrypted = decryptor.TransformFinalBlock(page, encryptedOffset, encryptedLength);
@@ -1244,6 +1291,8 @@ public static partial class WeChatProfileService
         CryptographicOperations.ZeroMemory(decrypted);
         return output;
     }
+
+    private readonly record struct WalMergeResult(int AppliedFrames, bool OutputModified, bool Failed);
 
     private static int ReadExact(Stream stream, byte[] buffer)
     {
@@ -1266,14 +1315,23 @@ public static partial class WeChatProfileService
     /// WAL header belong to an older checkpoint cycle and stop the scan, mirroring SQLite's
     /// own recovery rules. Returns the number of frames applied.
     /// </summary>
-    private static int MergeDecryptedWal(string walPath, string decryptedPath, byte[] key)
+    private static WalMergeResult MergeDecryptedWal(string walPath, string decryptedPath, byte[] key)
     {
         const int walHeaderSize = 32;
         const int walFrameHeaderSize = 24;
         const int maxWalPageNumber = 10_000_000;
+        var appliedFrames = 0;
+        var outputModified = false;
 
+        var aesKey = key.AsSpan(0, 32).ToArray();
         try
         {
+            using var aes = Aes.Create();
+            aes.Mode = CipherMode.CBC;
+            aes.Padding = PaddingMode.None;
+            aes.Key = aesKey;
+            var preserveFirstPageHeader = key.Length == 48;
+
             using var input = new FileStream(
                 walPath,
                 FileMode.Open,
@@ -1288,20 +1346,20 @@ public static partial class WeChatProfileService
             var header = new byte[walHeaderSize];
             if (ReadExact(input, header) < walHeaderSize)
             {
-                return 0;
+                return default;
             }
 
             var magic = ReadInt32BigEndian(header, 0);
             if (magic != 0x377F0682 && magic != 0x377F0683)
             {
-                return 0;
+                return default;
             }
 
             var walPageSize = ReadInt32BigEndian(header, 8);
             if (walPageSize != PageSize)
             {
                 // Unexpected page size: leave the main database copy untouched.
-                return 0;
+                return default;
             }
 
             var salt = new byte[8];
@@ -1310,7 +1368,6 @@ public static partial class WeChatProfileService
             var frameHeader = new byte[walFrameHeaderSize];
             var encryptedPage = new byte[PageSize];
             var pending = new List<(int PageNumber, byte[] Data)>();
-            var appliedFrames = 0;
 
             while (true)
             {
@@ -1339,13 +1396,14 @@ public static partial class WeChatProfileService
                     break;
                 }
 
-                pending.Add((pageNumber, DecryptPage(key, encryptedPage, pageNumber)));
+                pending.Add((pageNumber, DecryptPage(aes, preserveFirstPageHeader, encryptedPage, pageNumber)));
                 if (commitSize <= 0)
                 {
                     continue;
                 }
 
                 // Commit frame: apply every pending page, then truncate to the committed size.
+                outputModified = true;
                 foreach (var (pageNo, data) in pending)
                 {
                     var offset = (long)(pageNo - 1) * PageSize;
@@ -1370,12 +1428,15 @@ public static partial class WeChatProfileService
             }
 
             output.Flush();
-            return appliedFrames;
+            return new WalMergeResult(appliedFrames, outputModified, Failed: false);
         }
         catch
         {
-            // A partially merged copy still opens fine for the pages already applied.
-            return 0;
+            return new WalMergeResult(appliedFrames, outputModified, Failed: true);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(aesKey);
         }
     }
 
@@ -1397,6 +1458,12 @@ public static partial class WeChatProfileService
                 Stage = stage;
                 Detail = detail;
             }
+        }
+
+        internal void ResetFailureForFallback()
+        {
+            Stage = WeChatProfileFailureStage.None;
+            Detail = null;
         }
 
         internal WeChatProfileReadResult ToResult(WeChatLocalProfile? profile)
@@ -1459,7 +1526,8 @@ public static partial class WeChatProfileService
                     && regionSize is > 0 and < MaximumRegionSize)
                 {
                     var carry = Array.Empty<byte>();
-                    for (long offset = 0; offset < regionSize; offset += ScanChunkSize)
+                    long offset = 0;
+                    while (offset < regionSize)
                     {
                         var bytesToRead = checked((int)Math.Min(ScanChunkSize, regionSize - offset));
                         if (!ReadProcessMemory(
@@ -1471,6 +1539,7 @@ public static partial class WeChatProfileService
                             || bytesReadNative == 0)
                         {
                             carry = Array.Empty<byte>();
+                            offset += bytesToRead;
                             continue;
                         }
 
@@ -1495,6 +1564,7 @@ public static partial class WeChatProfileService
                         carry = carryLength == 0
                             ? Array.Empty<byte>()
                             : chunk[^carryLength..].ToArray();
+                        offset += bytesRead;
                     }
                 }
 
@@ -1515,6 +1585,141 @@ public static partial class WeChatProfileService
             ArrayPool<byte>.Shared.Return(scanBuffer);
         }
         return hits;
+    }
+
+    /// <summary>
+    /// Single-pass scan for all (pointer, expectedLength) 16-byte pairs where pointer is
+    /// in <paramref name="targetAddresses"/>. Avoids O(K * MemSize) repeated memory scans.
+    /// </summary>
+    private static List<(long PairAddress, long NameAddress)> FindPointerLengthPairs(
+        IntPtr processHandle,
+        HashSet<long> targetAddresses,
+        long expectedLength)
+    {
+        var hits = new List<(long PairAddress, long NameAddress)>();
+        var lengthBytes = BitConverter.GetBytes(expectedLength);
+        var scanBuffer = ArrayPool<byte>.Shared.Rent(ScanChunkSize);
+        long address = 0;
+        try
+        {
+            while (true)
+            {
+                if (VirtualQueryEx(
+                        processHandle,
+                        new IntPtr(address),
+                        out var info,
+                        (nuint)Marshal.SizeOf<MemoryBasicInformation>()) == 0)
+                {
+                    break;
+                }
+
+                var baseAddress = info.BaseAddress.ToInt64();
+                var regionSize = checked((long)info.RegionSize);
+                if (info.State == MemCommit
+                    && IsReadableProtection(info.Protect)
+                    && regionSize is > 0 and < MaximumRegionSize)
+                {
+                    var carry = Array.Empty<byte>();
+                    long offset = 0;
+                    while (offset < regionSize)
+                    {
+                        var bytesToRead = checked((int)Math.Min(ScanChunkSize, regionSize - offset));
+                        if (!ReadProcessMemory(
+                                processHandle,
+                                new IntPtr(baseAddress + offset),
+                                scanBuffer,
+                                bytesToRead,
+                                out var bytesReadNative)
+                            || bytesReadNative == 0)
+                        {
+                            carry = Array.Empty<byte>();
+                            offset += bytesToRead;
+                            continue;
+                        }
+
+                        var bytesRead = checked((int)bytesReadNative);
+                        var chunk = scanBuffer.AsSpan(0, bytesRead);
+                        if (carry.Length > 0)
+                        {
+                            // Need up to 15 bytes before the boundary so a 16-byte pair spanning chunks is found.
+                            var prefixLength = Math.Min(15, bytesRead);
+                            var boundary = new byte[carry.Length + prefixLength];
+                            carry.CopyTo(boundary, 0);
+                            chunk[..prefixLength].CopyTo(boundary.AsSpan(carry.Length));
+                            AddPointerPairMatches(
+                                boundary,
+                                lengthBytes,
+                                targetAddresses,
+                                baseAddress + offset - carry.Length,
+                                minPairStart: 0,
+                                maxPairStartExclusive: carry.Length,
+                                hits);
+                        }
+
+                        AddPointerPairMatches(
+                            chunk,
+                            lengthBytes,
+                            targetAddresses,
+                            baseAddress + offset,
+                            minPairStart: 0,
+                            maxPairStartExclusive: chunk.Length - 15,
+                            hits);
+
+                        var carryLength = Math.Min(15, bytesRead);
+                        carry = carryLength == 0
+                            ? Array.Empty<byte>()
+                            : chunk[^carryLength..].ToArray();
+                        offset += bytesRead;
+                    }
+                }
+
+                if (regionSize <= 0 || baseAddress > long.MaxValue - regionSize)
+                {
+                    break;
+                }
+                var next = baseAddress + regionSize;
+                if (next <= address)
+                {
+                    break;
+                }
+                address = next;
+            }
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(scanBuffer);
+        }
+        return hits;
+    }
+
+    private static void AddPointerPairMatches(
+        ReadOnlySpan<byte> buffer,
+        ReadOnlySpan<byte> lengthBytes,
+        HashSet<long> targetAddresses,
+        long baseAddress,
+        int minPairStart,
+        int maxPairStartExclusive,
+        List<(long PairAddress, long NameAddress)> hits)
+    {
+        if (buffer.Length < 16 || maxPairStartExclusive <= minPairStart) return;
+        var searchStart = Math.Max(8, minPairStart + 8);
+        while (searchStart <= buffer.Length - 8)
+        {
+            var relative = buffer[searchStart..].IndexOf(lengthBytes);
+            if (relative < 0) break;
+            var lengthOffset = searchStart + relative;
+            var pairStart = lengthOffset - 8;
+            if (pairStart >= maxPairStartExclusive) break;
+            if (pairStart >= minPairStart)
+            {
+                var candidatePointer = BitConverter.ToInt64(buffer.Slice(pairStart, 8));
+                if (targetAddresses.Contains(candidatePointer))
+                {
+                    hits.Add((baseAddress + pairStart, candidatePointer));
+                }
+            }
+            searchStart = lengthOffset + 1;
+        }
     }
 
     private static void AddMatches(
@@ -1683,8 +1888,9 @@ public static partial class WeChatProfileService
                 throw new InvalidDataException(GetError(_handle));
             }
 
-            var length = sqlite3_column_bytes(statement.Handle, 0);
+            // Call sqlite3_column_blob before sqlite3_column_bytes per SQLite C API rules.
             var pointer = sqlite3_column_blob(statement.Handle, 0);
+            var length = sqlite3_column_bytes(statement.Handle, 0);
             if (pointer == IntPtr.Zero || length <= 0)
             {
                 return null;

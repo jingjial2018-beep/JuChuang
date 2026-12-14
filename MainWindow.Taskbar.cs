@@ -59,6 +59,11 @@ public partial class MainWindow
         };
 
         anchor.StateChanged += (_, _) => HandleTaskbarAnchorStateChanged();
+        anchor.Activated += (_, _) =>
+        {
+            if (_isClosing || _isAnchorMinimized || !IsVisible) return;
+            WindowHost.EnsureShellAboveClient();
+        };
         anchor.Closing += (_, e) =>
         {
             if (_anchorClosingByHost || _isClosing) return;

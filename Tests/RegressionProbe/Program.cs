@@ -74,6 +74,8 @@ internal static class Program
                 await Run("Diagnostic log directory is recreated after removal", CoverageHarness.LogRootRecreation);
                 await Run("Disabled detailed trace does not build messages", CoverageHarness.LazyDebugTrace);
                 await Run("Existing mutex opener never creates a missing object", ExistingMutexOpen);
+                await Run("Locked JNest disables workspace controls and blocks tray exit bypass", LockedTrayExitBlocked);
+                await Run("WeChat dot badge does not alert or set taskbar overlay while counted unread does", WeChatDotDoesNotTriggerAlertOrTaskbarOverlay);
             }
             finally
             {
@@ -1067,6 +1069,113 @@ internal static class Program
             "exit-all close ran inside the original Closing event");
         await deferredClose.WaitAsync(TimeSpan.FromSeconds(5));
         Assert(closed && closingCount == 2, "deferred exit-all close did not finish");
+    }
+
+    private static async Task LockedTrayExitBlocked()
+    {
+        EnsureResources();
+        var type = typeof(App).Assembly.GetType("JuChuang.MainWindow")!;
+        var window = (Window)Activator.CreateInstance(type)!;
+        var lockState = (JNestLockState)Field(window, "_lockState")!;
+        try
+        {
+            window.Loaded -= (RoutedEventHandler)Delegate.CreateDelegate(typeof(RoutedEventHandler), window,
+                type.GetMethod("Window_Loaded", BindingFlags.Instance | BindingFlags.NonPublic)!);
+            window.SourceInitialized -= (EventHandler)Delegate.CreateDelegate(typeof(EventHandler), window,
+                type.GetMethod("Window_SourceInitialized", BindingFlags.Instance | BindingFlags.NonPublic)!);
+            window.WindowStartupLocation = WindowStartupLocation.Manual;
+            window.Left = -32000;
+            window.Top = -32000;
+            window.ShowActivated = false;
+            window.Show();
+
+            Assert(lockState.BeginLock(), "could not lock test window");
+            Call(window, "ShowLockScreen");
+            lockState.LockCompleted();
+
+            var workspaceGrid = (Grid)Field(window, "WorkspaceContentGrid")!;
+            var lockError = (TextBlock)Field(window, "LockErrorText")!;
+            Assert(!workspaceGrid.IsEnabled, "workspace remained keyboard-interactive while locked");
+
+            Call(window, "ExitFromTray");
+            await window.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.Background).Task;
+            Assert(!(bool)Field(window, "_exitChoicePending")!, "locked tray exit queued an exit choice dialog");
+            Assert(Call(window, "GetTopmostHostedModal") is null, "locked tray exit opened a modal dialog");
+            Assert(lockError.Text.Contains("解锁", StringComparison.Ordinal), "locked tray exit did not prompt user to unlock");
+
+            Assert(lockState.BeginUnlock(true), "could not unlock test window");
+            lockState.UnlockCompleted();
+        }
+        finally
+        {
+            if (lockState.Current == JNestLockState.Phase.Locked)
+            {
+                lockState.BeginUnlock(true);
+                lockState.UnlockCompleted();
+            }
+            CloseWithoutPrompt(window);
+        }
+    }
+
+    private static Task WeChatDotDoesNotTriggerAlertOrTaskbarOverlay()
+    {
+        EnsureResources();
+        var type = typeof(App).Assembly.GetType("JuChuang.MainWindow")!;
+        var window = (Window)Activator.CreateInstance(type)!;
+        var entries = (ICollection<ClientWindowEntry>)type.GetProperty("Entries")!.GetValue(window)!;
+        var wechat = new ClientWindowEntry(new IntPtr(0x2100), 4100, "Weixin", "Weixin",
+            ClientKind.WeChat, "微信测试", null, ClientSessionState.Main);
+        var whatsapp = new ClientWindowEntry(new IntPtr(0x2200), 4200, "WhatsApp", "WhatsApp",
+            ClientKind.WhatsApp, "WhatsApp测试", null, ClientSessionState.Main);
+        var observedUtc = new DateTime(2026, 12, 13, 10, 0, 0, DateTimeKind.Utc);
+        try
+        {
+            entries.Add(wechat);
+            entries.Add(whatsapp);
+
+            Apply(wechat, BadgeResult.NoBadge);
+            Apply(wechat, BadgeResult.Dot);
+            Assert(wechat.AlertDisplayMode == AlertDisplayMode.None && wechat.MessageAlertCount == 0,
+                "WeChat dot unexpectedly set sidebar alert state");
+            Assert(window.TaskbarItemInfo?.Overlay is null,
+                "WeChat dot unexpectedly set taskbar unread overlay");
+            Assert(Field(window, "_pendingStatusText") is null,
+                "WeChat dot unexpectedly triggered account attention notification");
+
+            // A confirmed numeric unread badge for WeChat must still alert.
+            var one = new BadgeResult(true, 1, BadgeConfidenceLevel.High);
+            Apply(wechat, one);
+            Apply(wechat, one);
+            Assert(wechat.AlertDisplayMode == AlertDisplayMode.Count && wechat.MessageAlertCount == 1,
+                "WeChat counted unread did not set sidebar count");
+            Assert(window.TaskbarItemInfo?.Overlay is not null,
+                "WeChat counted unread did not set taskbar unread overlay");
+            Assert(Field(window, "_pendingStatusText") is not null,
+                "WeChat counted unread did not trigger account attention notification");
+
+            // Clear WeChat and confirm WhatsApp still supports pure dot badges.
+            Apply(wechat, BadgeResult.NoBadge);
+            Apply(wechat, BadgeResult.NoBadge);
+            Assert(window.TaskbarItemInfo?.Overlay is null, "clearing WeChat did not clear taskbar overlay");
+
+            Apply(whatsapp, BadgeResult.NoBadge);
+            Apply(whatsapp, BadgeResult.Dot);
+            Assert(whatsapp.AlertDisplayMode == AlertDisplayMode.Dot,
+                "WhatsApp dot badge stopped displaying");
+            Assert(window.TaskbarItemInfo?.Overlay is not null,
+                "WhatsApp dot badge did not set taskbar unread overlay");
+        }
+        finally
+        {
+            CloseWithoutPrompt(window);
+        }
+        return Task.CompletedTask;
+
+        void Apply(ClientWindowEntry target, BadgeResult result, int gapMs = 450)
+        {
+            observedUtc = observedUtc.AddMilliseconds(gapMs);
+            Call(window, "TryApplyBadgeObservation", target, result, target.BadgeObservationVersion, observedUtc, null!);
+        }
     }
 
     private static object? Field(object target, string name)

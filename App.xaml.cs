@@ -18,6 +18,7 @@ public partial class App : Application
     private bool _ownsMutex;
     private readonly CancellationTokenSource _activationCancellation = new();
     private readonly Queue<string> _pendingActivations = new();
+    private int _handlingUnhandledException;
 
     private static string? GetActivationArgument(IEnumerable<string> args)
     {
@@ -188,6 +189,7 @@ public partial class App : Application
         _ = ListenForActivationAsync(_activationCancellation.Token);
         DispatcherUnhandledException += App_DispatcherUnhandledException;
         AppDomain.CurrentDomain.UnhandledException += CurrentDomain_UnhandledException;
+        SessionEnding += App_SessionEnding;
 
         // 清理上次崩溃或旧版本遗留的解密临时文件。只删超过 2 分钟的，避免误删
         // 另一个 JNest 实例正在使用的文件。
@@ -206,18 +208,37 @@ public partial class App : Application
 
     protected override void OnExit(ExitEventArgs e)
     {
+        try { ReleaseHostedWindows(); } catch { }
         _activationCancellation.Cancel();
+        _activationCancellation.Dispose();
         JuChuang.Services.WeChatProfileService.CleanupCurrentProcessArtifacts();
         if (_ownsMutex) { try { _instanceMutex?.ReleaseMutex(); } catch (ApplicationException) { } }
         _instanceMutex?.Dispose();
         base.OnExit(e);
     }
 
+    private void App_SessionEnding(object sender, SessionEndingCancelEventArgs e)
+    {
+        try
+        {
+            ReleaseHostedWindows();
+        }
+        catch (Exception exception)
+        {
+            LogException(exception);
+        }
+    }
+
     private void App_DispatcherUnhandledException(object sender, DispatcherUnhandledExceptionEventArgs e)
     {
-        // Record the original startup failure before attempting best-effort cleanup.
-        LogException(e.Exception);
         e.Handled = true;
+        // Record the original failure before attempting best-effort cleanup.
+        LogException(e.Exception);
+        // Prevent re-entrancy while MessageBox pumps messages on the UI thread.
+        if (Interlocked.Exchange(ref _handlingUnhandledException, 1) != 0)
+        {
+            return;
+        }
         try
         {
             ReleaseHostedWindows();

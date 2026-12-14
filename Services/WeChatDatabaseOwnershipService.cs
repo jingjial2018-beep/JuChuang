@@ -64,21 +64,25 @@ internal static class WeChatDatabaseOwnershipService
     private static OwnerProbe QueryOwner(string path, int pid, long startTicks)
     {
         var unknown = new OwnerProbe(OwnerEvidence.Indeterminate, 0, 0, 0, 0);
-        var key = Guid.NewGuid().ToString("N");
-        if (RmStartSession(out var handle, 0, key) != 0) return unknown;
+        // RmStartSession writes a 32-char session key + NUL into the caller buffer.
+        var sessionKeyBuffer = new char[33];
+        if (RmStartSession(out var handle, 0, sessionKeyBuffer) != 0) return unknown;
         try
         {
             if (RmRegisterResources(handle, 1, new[] { path }, 0, IntPtr.Zero, 0, IntPtr.Zero) != 0)
                 return unknown;
             uint needed = 0, count = 0, reasons = 0;
+            RM_PROCESS_INFO[]? entries = null;
             var rc = RmGetList(handle, out needed, ref count, null, ref reasons);
-            if (rc != 234 && rc != 0) return unknown;
-            if (needed == 0 && rc == 0) return new OwnerProbe(OwnerEvidence.Unowned, 0, 0, 0, 0);
-            if (needed == 0) return unknown;
-            var entries = new RM_PROCESS_INFO[needed];
-            count = needed;
-            rc = RmGetList(handle, out needed, ref count, entries, ref reasons);
-            if (rc != 0 || count > entries.Length) return unknown;
+            if (rc == 0 && needed == 0) return new OwnerProbe(OwnerEvidence.Unowned, 0, 0, 0, 0);
+            for (var attempt = 0; attempt < 3 && rc == 234 && needed > 0; attempt++)
+            {
+                entries = new RM_PROCESS_INFO[needed];
+                count = needed;
+                rc = RmGetList(handle, out needed, ref count, entries, ref reasons);
+            }
+            if (rc == 0 && count == 0 && needed == 0) return new OwnerProbe(OwnerEvidence.Unowned, 0, 0, 0, 0);
+            if (rc != 0 || entries is null || count > entries.Length) return unknown;
             var target = false;
             var samePid = 0;
             var mismatch = 0;
@@ -129,7 +133,7 @@ internal static class WeChatDatabaseOwnershipService
         public uint TerminalSessionId;
         [MarshalAs(UnmanagedType.Bool)] public bool Restartable;
     }
-    [DllImport("rstrtmgr.dll", CharSet = CharSet.Unicode)] private static extern int RmStartSession(out uint handle, int flags, string sessionKey);
+    [DllImport("rstrtmgr.dll", CharSet = CharSet.Unicode)] private static extern int RmStartSession(out uint handle, int flags, [Out] char[] sessionKey);
     [DllImport("rstrtmgr.dll", CharSet = CharSet.Unicode)] private static extern int RmRegisterResources(uint handle, uint nFiles, string[] files, uint nApps, IntPtr apps, uint nServices, IntPtr services);
     [DllImport("rstrtmgr.dll")] private static extern int RmGetList(uint handle, out uint needed, ref uint count, [In, Out] RM_PROCESS_INFO[]? processes, ref uint rebootReasons);
     [DllImport("rstrtmgr.dll")] private static extern int RmEndSession(uint handle);

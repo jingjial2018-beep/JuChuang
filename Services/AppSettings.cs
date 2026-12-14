@@ -111,6 +111,12 @@ public sealed class AppSettings
             .Where(value => !string.IsNullOrWhiteSpace(value))
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToList();
+        settings.DndStartMinutes = Math.Clamp(settings.DndStartMinutes, 0, 1439);
+        settings.DndEndMinutes = Math.Clamp(settings.DndEndMinutes, 0, 1439);
+        if (settings.SidebarWidth is { } sidebarWidth && (!double.IsFinite(sidebarWidth) || sidebarWidth < 40 || sidebarWidth > 800))
+        {
+            settings.SidebarWidth = null;
+        }
         return settings;
     }
 
@@ -174,17 +180,19 @@ public sealed class AppSettings
         }
     }
 
-    private static void QuarantineCorruptFile(string path)
+    private static bool QuarantineCorruptFile(string path)
     {
         try
         {
+            if (!File.Exists(path)) return true;
             // 用移动而不是复制：主文件让位后，下一次 Save 不会把损坏内容轮换进 .bak。
             File.Move(path, $"{path}.corrupt-{DateTime.UtcNow:yyyyMMddHHmmssfff}");
             TrimCopies(path, ".corrupt-*");
+            return true;
         }
         catch
         {
-            // 隔离只是尽力而为。
+            return false;
         }
     }
 
@@ -247,6 +255,7 @@ public sealed class AppSettings
         saved = false;
         string? notice = null;
         var state = ReadDisk(out var disk);
+        var updateBackup = true;
         switch (state)
         {
             case DiskState.Unreadable:
@@ -254,14 +263,15 @@ public sealed class AppSettings
                 return "设置文件暂时无法读取，本次修改未保存";
             case DiskState.Corrupt:
                 DiagnosticLogService.WriteActivityEvent("settings-disk-corrupt-at-save");
-                QuarantineCorruptFile(SettingsPath);
+                // 隔离失败时禁止把损坏主文件轮换覆盖掉完好的 .bak 备份。
+                updateBackup = QuarantineCorruptFile(SettingsPath);
                 break;
             case DiskState.Readable when _baseSnapshot is not null:
                 notice = MergeWithDisk(disk!);
                 break;
         }
 
-        WriteAtomically();
+        WriteAtomically(updateBackup);
         _baseSnapshot = ToNode();
         saved = true;
         return notice;
@@ -342,30 +352,41 @@ public sealed class AppSettings
         }
     }
 
-    private void WriteAtomically()
+    private void WriteAtomically(bool updateBackup = true)
     {
         var directory = Path.GetDirectoryName(SettingsPath)!;
         Directory.CreateDirectory(directory);
 
-        // 先完整写入并刷盘到临时文件，再原子替换主文件；写到一半断电或崩溃时，
+        // 先完整写入并刷盘到独立临时文件，再原子替换主文件；写到一半断电或崩溃时，
         // 主文件仍是完整的旧版本，旧版本同时保留为 .bak。
-        var temporaryPath = SettingsPath + ".tmp";
-        using (var stream = new FileStream(
-                   temporaryPath, FileMode.Create, FileAccess.Write, FileShare.None))
-        using (var writer = new StreamWriter(stream, new UTF8Encoding(false)))
+        var temporaryPath = $"{SettingsPath}.{Environment.ProcessId}.{Guid.NewGuid():N}.tmp";
+        try
         {
-            writer.Write(JsonSerializer.Serialize(this, SerializerOptions));
-            writer.Flush();
-            stream.Flush(flushToDisk: true);
-        }
+            using (var stream = new FileStream(
+                       temporaryPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            using (var writer = new StreamWriter(stream, new UTF8Encoding(false)))
+            {
+                writer.Write(JsonSerializer.Serialize(this, SerializerOptions));
+                writer.Flush();
+                stream.Flush(flushToDisk: true);
+            }
 
-        if (File.Exists(SettingsPath))
-        {
-            File.Replace(temporaryPath, SettingsPath, BackupPath, ignoreMetadataErrors: true);
+            if (File.Exists(SettingsPath))
+            {
+                if (updateBackup)
+                    File.Replace(temporaryPath, SettingsPath, BackupPath, ignoreMetadataErrors: true);
+                else
+                    File.Move(temporaryPath, SettingsPath, overwrite: true);
+            }
+            else
+            {
+                File.Move(temporaryPath, SettingsPath);
+            }
         }
-        else
+        catch
         {
-            File.Move(temporaryPath, SettingsPath);
+            try { if (File.Exists(temporaryPath)) File.Delete(temporaryPath); } catch { }
+            throw;
         }
     }
 

@@ -9,6 +9,7 @@ namespace JuChuang;
 public partial class MainWindow
 {
     public readonly ReviewHost WindowHost = new();
+    public readonly Grid WorkspaceContentGrid = new();
     public readonly Border LockOverlay = new();
     public readonly Button MainMenuButton = new();
     public readonly PasswordBox LockPasswordInput = new();

@@ -80,6 +80,7 @@
         </Style>
 
         <Style x:Key="WindowControlButtonStyle" TargetType="Button">
+            <Setter Property="Focusable" Value="False" />
             <Setter Property="FocusVisualStyle" Value="{x:Null}" />
             <Setter Property="Width" Value="44" />
             <Setter Property="Height" Value="44" />
@@ -96,9 +97,6 @@
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
                                 <Setter TargetName="ControlBorder" Property="Background" Value="#E1E5EA" />
-                            </Trigger>
-                            <Trigger Property="IsKeyboardFocused" Value="True">
-                                <Setter TargetName="ControlBorder" Property="Background" Value="#E8EDF3" />
                             </Trigger>
                             <Trigger Property="IsPressed" Value="True">
                                 <Setter TargetName="ControlBorder" Property="Background" Value="#DDE0E5" />
@@ -359,7 +357,7 @@
                 </Grid>
             </Border>
 
-            <Grid Grid.Row="1">
+            <Grid x:Name="WorkspaceContentGrid" Grid.Row="1">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition x:Name="SidebarColumn" Width="280" />
                     <!-- Keep the original Grid.Column indices without a visible or interactive divider. -->
@@ -627,7 +625,10 @@
             <!-- Separate full-content lock surface. Hosted native HWNDs must be parked
                  before this becomes visible; the WPF layer is not a security boundary. -->
             <Border x:Name="LockOverlay" Grid.Row="1" Grid.RowSpan="2"
-                    Visibility="Collapsed" Background="#F3F4F6" Panel.ZIndex="1000">
+                    Visibility="Collapsed" Background="#F3F4F6" Panel.ZIndex="1000"
+                    KeyboardNavigation.TabNavigation="Cycle"
+                    KeyboardNavigation.ControlTabNavigation="Cycle"
+                    KeyboardNavigation.DirectionalNavigation="Cycle">
                 <StackPanel Width="330" HorizontalAlignment="Center"
                             VerticalAlignment="Center">
                     <Border Width="64" Height="64" Background="#E7EBF0"

@@ -80,8 +80,14 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     {
         InitializeComponent();
         SourceInitialized += (_, _) => ApplyTaskbarLargeIcon();
-        Closed += (_, _) => { _taskbarLargeIcon?.Dispose(); _titlebarSmallIcon?.Dispose(); };
+        Closed += (_, _) =>
+        {
+            ExecuteShutdownCleanup();
+            _taskbarLargeIcon?.Dispose();
+            _titlebarSmallIcon?.Dispose();
+        };
         DataContext = this;
+        Entries.CollectionChanged += (_, _) => SyncWeChatActivityHooks();
         var commandLineArguments = Environment.GetCommandLineArgs();
         _isClientSelfTestMode = commandLineArguments
             .Any(argument => argument.Equals("--client-selftest", StringComparison.OrdinalIgnoreCase));
@@ -202,10 +208,72 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
     public event PropertyChangedEventHandler? PropertyChanged;
 
+    private int _shutdownCleanupDone;
+
     public void ReleaseHostedWindowsForShutdown()
+        => ExecuteShutdownCleanup();
+
+    private void ExecuteShutdownCleanup()
     {
-        // XAML initialization can fail before WindowHost is assigned.
-        WindowHost?.DetachAll();
+        if (Interlocked.Exchange(ref _shutdownCleanupDone, 1) != 0)
+        {
+            return;
+        }
+
+        DiagnosticLogService.WriteActivityEvent("shutdown-cleanup-start");
+        RestoreWeChatLoginPrompts();
+        _isClosing = true;
+        CloseTaskbarAnchor();
+        // A XAML/constructor startup failure can close this window before its
+        // hosted controls and timer fields have been initialized.
+        if (WindowHost is null || _scanTimer is null)
+            return;
+        AppSettings.SaveProblem -= OnSettingsSaveProblem;
+        StopNativeCaptionGuard();
+        EndTrayMenuDismissTracking();
+        // Fixed window sizing: do not remember prior position, size or maximized state.
+        _scanTimer.Stop();
+        _statusResetTimer.Stop();
+        _clockTimer.Stop();
+        StopBadgePolling();
+        StopClientActivityMonitoring();
+        if (_windowSource is not null)
+        {
+            if (_sessionNotificationsRegistered)
+            {
+                NativeMethods.WTSUnRegisterSessionNotification(_windowSource.Handle);
+                _sessionNotificationsRegistered = false;
+            }
+            _windowSource.RemoveHook(WindowMessageHook);
+        }
+
+        if (_shellHookRegistered)
+        {
+            NativeMethods.DeregisterShellHookWindow(new WindowInteropHelper(this).Handle);
+            _shellHookRegistered = false;
+        }
+
+        if (_notifyIcon is not null)
+        {
+            _notifyIcon.Visible = false;
+            _notifyIcon.Dispose();
+            _notifyIcon = null;
+        }
+
+        _trayIcon?.Dispose();
+        _trayIcon = null;
+        ReleaseJNestTaskbarIcon();
+
+        try
+        {
+            WindowHost.DetachAll();
+            DiagnosticLogService.WriteActivityEvent("shutdown-cleanup-completed");
+        }
+        catch (Exception exception)
+        {
+            DiagnosticLogService.WriteErrorEvent("shutdown-detach", exception);
+            throw;
+        }
     }
 
     private void QueueOverlayBoundsUpdate()
@@ -226,7 +294,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
     private void SidebarToggle_Click(object sender, RoutedEventArgs e)
     {
-        if (WindowState == WindowState.Maximized) return;
+        if (IsJNestProtected || WindowState == WindowState.Maximized) return;
         var collapsing = !IsSidebarCollapsed;
         SetSidebarCollapsed(collapsing);
         AdjustFrameForSidebar(collapsing);
@@ -341,8 +409,14 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
         _ = Dispatcher.BeginInvoke(DispatcherPriority.ContextIdle, new Action(() =>
         {
+            if (_isClosing || IsJNestProtected) return;
             WindowHost.UpdateOverlayBounds();
             if (_windowsUnlockRecoveryPending) QueueWindowsSessionUnlockRecovery();
+            if (GetTopmostHostedModal() is not null)
+            {
+                RestoreHostedModalFromUserClick();
+                return;
+            }
             if (!_isTitleBarInteraction && !_exitChoicePending) WindowHost.ActivateCurrentWindow();
         }));
     }
@@ -431,9 +505,9 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
     private void Window_Closing(object? sender, CancelEventArgs e)
     {
-        if (IsJNestProtected && !_trayExitRequested)
+        if (IsJNestProtected)
         {
-            // A normal close cannot bypass the lock. In particular, never
+            // A normal or tray close cannot bypass the lock. In particular, never
             // call Show/RestoreFromTray from inside the WPF Closing event.
             e.Cancel = true;
             LockPasswordInput.Focus();
@@ -457,63 +531,11 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         {
             e.Cancel = true;
             _allExitInProgress = true;
-            _ = CompleteExitAllAsync();
+            _ = Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() => _ = CompleteExitAllAsync()));
             return;
         }
 
-        DiagnosticLogService.WriteActivityEvent("shutdown-cleanup-start");
-        RestoreWeChatLoginPrompts();
-        _isClosing = true;
-        CloseTaskbarAnchor();
-        // A XAML/constructor startup failure can close this window before its
-        // hosted controls and timer fields have been initialized.
-        if (WindowHost is null || _scanTimer is null)
-            return;
-        AppSettings.SaveProblem -= OnSettingsSaveProblem;
-        StopNativeCaptionGuard();
-        // Fixed window sizing: do not remember prior position, size or maximized state.
-        _scanTimer.Stop();
-        _statusResetTimer.Stop();
-        _clockTimer.Stop();
-        StopBadgePolling();
-        StopClientActivityMonitoring();
-        if (_windowSource is not null)
-        {
-            if (_sessionNotificationsRegistered)
-            {
-                NativeMethods.WTSUnRegisterSessionNotification(_windowSource.Handle);
-                _sessionNotificationsRegistered = false;
-            }
-            _windowSource.RemoveHook(WindowMessageHook);
-        }
-
-        if (_shellHookRegistered)
-        {
-            NativeMethods.DeregisterShellHookWindow(new WindowInteropHelper(this).Handle);
-            _shellHookRegistered = false;
-        }
-
-        if (_notifyIcon is not null)
-        {
-            _notifyIcon.Visible = false;
-            _notifyIcon.Dispose();
-            _notifyIcon = null;
-        }
-
-        _trayIcon?.Dispose();
-        _trayIcon = null;
-        ReleaseJNestTaskbarIcon();
-
-        try
-        {
-            WindowHost.DetachAll();
-            DiagnosticLogService.WriteActivityEvent("shutdown-cleanup-completed");
-        }
-        catch (Exception exception)
-        {
-            DiagnosticLogService.WriteErrorEvent("shutdown-detach", exception);
-            throw;
-        }
+        ExecuteShutdownCleanup();
     }
 
     private async Task CompleteExitAllAsync()
@@ -1252,6 +1274,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
     private async void NewWeChat_Click(object sender, RoutedEventArgs e)
     {
+        if (IsJNestProtected || _isClosing || _allExitInProgress) return;
         if (_isPreviewMode || !TryBeginClientLaunch())
         {
             if (_isPreviewMode)
@@ -1268,11 +1291,13 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         {
             ShowTemporaryStatus("正在准备微信客户端…");
             await Dispatcher.Yield(DispatcherPriority.Input);
+            if (_isClosing || IsJNestProtected || _allExitInProgress) return;
 
             // Process/registry probing can be slow on machines with many client
             // processes. Keep it off the UI thread so the click feedback is instant.
             var executablePath = await Task.Run(() =>
                 ClientLauncher.FindWeChatExecutable(_settings.WeChatExecutablePath));
+            if (_isClosing || IsJNestProtected || _allExitInProgress) return;
             launchTrace.Record("executable-resolved");
             if (executablePath is null)
             {
@@ -1283,10 +1308,28 @@ public partial class MainWindow : Window, INotifyPropertyChanged
                     CheckFileExists = true
                 };
 
-                if (dialog.ShowDialog(this) != true)
+                bool? selected;
+                WindowHost.SuspendForModalDialog();
+                try
+                {
+                    selected = dialog.ShowDialog(this);
+                }
+                finally
+                {
+                    WindowHost.ResumeAfterModalDialog();
+                }
+
+                if (_isClosing || IsJNestProtected || _allExitInProgress) return;
+                if (selected != true)
                 {
                     launchTrace.Record("file-selection-cancelled");
                     ShowTemporaryStatus("未选择微信客户端。");
+                    return;
+                }
+
+                if (!ClientLauncher.IsAllowedWeChatExecutablePath(dialog.FileName))
+                {
+                    ShowTemporaryStatus("请选择本地微信客户端程序（Weixin.exe 或 WeChat.exe）。");
                     return;
                 }
 
@@ -1295,8 +1338,8 @@ public partial class MainWindow : Window, INotifyPropertyChanged
                 TrySaveSettings();
             }
 
-            _dismissedWindowHandles.Clear();
             _pendingLaunchContext = await CaptureLaunchContextAsync(ClientKind.WeChat);
+            if (_isClosing || IsJNestProtected || _allExitInProgress) return;
             launchTrace.Record("baseline-captured");
             ClientMetadataService.InvalidateLoginAccountCache();
             _selectNextKind = ClientKind.WeChat;
@@ -1312,6 +1355,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
                     launchTrace.Flush();
                 }
             });
+            if (_isClosing || IsJNestProtected || _allExitInProgress) return;
             launchTrace.Record("launch-returned", launchResult.ProcessId ?? 0);
             if (_pendingLaunchContext is not null
                 && launchResult.ProcessId is { } createdProcessId
@@ -1346,6 +1390,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
     private async void AddWhatsApp_Click(object sender, RoutedEventArgs e)
     {
+        if (IsJNestProtected || _isClosing || _allExitInProgress) return;
         if (_isPreviewMode || !TryBeginClientLaunch())
         {
             if (_isPreviewMode)
@@ -1371,10 +1416,12 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
             ShowTemporaryStatus("正在准备 WhatsApp 客户端…");
             await Dispatcher.Yield(DispatcherPriority.Input);
-            _dismissedWindowHandles.Clear();
+            if (_isClosing || IsJNestProtected || _allExitInProgress) return;
             _pendingLaunchContext = await CaptureLaunchContextAsync(ClientKind.WhatsApp);
+            if (_isClosing || IsJNestProtected || _allExitInProgress) return;
             _selectNextKind = ClientKind.WhatsApp;
             await Task.Run(ClientLauncher.StartWhatsApp);
+            if (_isClosing || IsJNestProtected || _allExitInProgress) return;
             ShowTemporaryStatus("WhatsApp 已启动，正在等待窗口…");
             await WaitForExpectedWindowAsync(ClientKind.WhatsApp);
         }
@@ -1414,11 +1461,13 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     {
         for (var attempt = 0; attempt < 30 && _selectNextKind == kind; attempt++)
         {
+            if (_isClosing || IsJNestProtected || _allExitInProgress) return;
             await Task.Delay(600);
+            if (_isClosing || IsJNestProtected || _allExitInProgress) return;
             await ScanAndAttachAsync();
         }
 
-        if (_selectNextKind == kind)
+        if (_selectNextKind == kind && !_isClosing && !IsJNestProtected && !_allExitInProgress)
         {
             if (kind == ClientKind.WeChat)
             {
@@ -1431,6 +1480,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
     private void AccountsList_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
+        if (IsJNestProtected) return;
         if (AccountsList.SelectedItem is ClientWindowEntry entry)
         {
             SelectedEntry = entry;
@@ -1799,7 +1849,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
     private async void ReconnectAll_Click(object sender, RoutedEventArgs e)
     {
-        if (_isPreviewMode)
+        if (_isPreviewMode || IsJNestProtected || _isClosing || _allExitInProgress)
         {
             return;
         }
@@ -1815,6 +1865,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             int attachedCount;
             try
             {
+                if (_isClosing || IsJNestProtected || _allExitInProgress) return;
                 ReconnectDiagnostics.Write("recover begin");
                 attachedCount = await AttachAllDiscoveredClientsAsync();
                 ReconnectDiagnostics.Write($"reconnect complete attached={attachedCount} selected=0x{SelectedEntry?.Handle.ToInt64() ?? 0:X} foreground=0x{NativeMethods.GetForegroundWindow().ToInt64():X}");
@@ -1823,6 +1874,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             {
                 _scanLock.Release();
             }
+            if (_isClosing || IsJNestProtected) return;
             ShowTemporaryStatus(attachedCount > 0
                 ? "接入检查完成"
                 : "未发现可接入的客户端窗口");
@@ -1835,7 +1887,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
     private async void ScanClients_Click(object sender, RoutedEventArgs e)
     {
-        if (_isPreviewMode || _allExitInProgress)
+        if (_isPreviewMode || IsJNestProtected || _isClosing || _allExitInProgress)
         {
             return;
         }
@@ -1847,13 +1899,14 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             (int DiscoveredCount, int NewCount) result;
             try
             {
+                if (_isClosing || IsJNestProtected || _allExitInProgress) return;
                 result = await ScanClientsCoreAsync();
             }
             finally
             {
                 _scanLock.Release();
             }
-            if (_isClosing) return;
+            if (_isClosing || IsJNestProtected) return;
             ShowTemporaryStatus(result.DiscoveredCount > 0
                 ? $"扫描完成，发现 {result.DiscoveredCount} 个客户端（新增 {result.NewCount} 个）"
                 : "未发现正在运行的客户端窗口");
@@ -2553,9 +2606,14 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             else
                 _resolvedAccountProcessStarts.Remove(processId);
 
-            // 把已经从微信本地资料成功读取到的昵称/头像稳定到JNest自己的缓存。
+            // 把已经从微信本地资料成功读取到的昵称/头像稳定到JNest自己的缓存（放到后台线程避免阻塞 UI）。
             // 如果微信本轮没有头像缓存，Store 会保留同一账号上一次有效头像。
-            var stableProfile = _profileCache.Store(account.Key, profile);
+            var stableProfile = await Task.Run(() => _profileCache.Store(account.Key, profile));
+            if (!IsCurrentAccountResolution(entry, processId, accountGeneration,
+                    windowHandle, processStartTicks, resolutionToken, exitVersion))
+            {
+                return;
+            }
             _profilesByIdentity[account.Key] = stableProfile;
 
             if (resolution.Result.Stage == WeChatProfileFailureStage.AvatarCacheMissing)
@@ -2735,7 +2793,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     private async void CloseEntry_Click(object sender, RoutedEventArgs e)
     {
         e.Handled = true;
-        if (_clientExitInProgress) return;
+        if (IsJNestProtected || _isClosing || _allExitInProgress || _clientExitInProgress) return;
 
         var entry = sender switch
         {

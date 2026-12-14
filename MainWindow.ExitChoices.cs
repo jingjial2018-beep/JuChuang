@@ -40,7 +40,7 @@ public partial class MainWindow
         {
             if (_isClosing || _clientExitInProgress || _allExitInProgress
                 || Dispatcher.HasShutdownStarted || Dispatcher.HasShutdownFinished
-                || (IsJNestProtected && !_trayExitRequested)) return;
+                || IsJNestProtected) return;
 
             if (GetTopmostHostedModal() is not null)
             {
@@ -231,13 +231,22 @@ public partial class MainWindow
                     || TryGetProcessStartUtcTicks(entry.ProcessId) != entry.ProcessStartUtcTicks)
                     throw new InvalidOperationException($"无法验证“{entry.DisplayName}”（PID {entry.ProcessId}）");
                 var process = Process.GetProcessById(entry.ProcessId);
-                if (process.HasExited || process.StartTime.ToUniversalTime().Ticks != entry.ProcessStartUtcTicks.Value
-                    || !WindowBelongsToProcess(entry.Handle, entry.ProcessId))
+                try
                 {
-                    process.Dispose();
-                    throw new InvalidOperationException($"“{entry.DisplayName}”进程状态已变化（PID {entry.ProcessId}）");
+                    if (process.HasExited || process.StartTime.ToUniversalTime().Ticks != entry.ProcessStartUtcTicks.Value
+                        || !WindowBelongsToProcess(entry.Handle, entry.ProcessId))
+                    {
+                        process.Dispose();
+                        throw new InvalidOperationException($"“{entry.DisplayName}”进程状态已变化（PID {entry.ProcessId}）");
+                    }
+                    validated.Add((process, entry.Handle));
                 }
-                validated.Add((process, entry.Handle));
+                catch
+                {
+                    if (!validated.Any(item => ReferenceEquals(item.Process, process)))
+                        process.Dispose();
+                    throw;
+                }
             }
             foreach (var target in validated)
             {
@@ -298,7 +307,7 @@ public partial class MainWindow
         catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception
             or ArgumentException or System.UnauthorizedAccessException)
         {
-            ReconnectDiagnostics.Write($"exit all validation failed total={targets.Length} error={ex.GetType().Name} {ex.Message}");
+            ReconnectDiagnostics.Write($"exit all validation failed total={targets.Length} error={ex.GetType().Name}");
             ClearTemporaryStatus();
             ShowOwnedMessageBox(
                 $"全部退出未完成：进程身份验证失败，未请求结束任何进程。\nJNest 将保持运行，请检查客户端状态。\n" + ex.Message,

@@ -3,6 +3,7 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Interop;
+using System.Windows.Media;
 using JuChuang.Services;
 
 namespace JuChuang;
@@ -15,9 +16,53 @@ public partial class MainWindow
     private static void LogModalZOrder(string text)
         => DiagnosticLogService.WriteDebugEvent("modal-zorder:" + text);
 
+    private void CenterHostedModalDialog(Window dialog)
+    {
+        var dialogWidth = double.IsFinite(dialog.Width) && dialog.Width > 0 ? dialog.Width : dialog.ActualWidth;
+        var dialogHeight = double.IsFinite(dialog.Height) && dialog.Height > 0 ? dialog.Height : dialog.ActualHeight;
+        if (dialogWidth <= 0 || dialogHeight <= 0) return;
+
+        var ownerHwnd = new WindowInteropHelper(this).Handle;
+        var dpi = VisualTreeHelper.GetDpi(this);
+        var scaleX = dpi.DpiScaleX > 0 ? dpi.DpiScaleX : 1.0;
+        var scaleY = dpi.DpiScaleY > 0 ? dpi.DpiScaleY : 1.0;
+
+        double ownerLeft = Left;
+        double ownerTop = Top;
+        double ownerWidth = ActualWidth;
+        double ownerHeight = ActualHeight;
+        if (ownerHwnd != IntPtr.Zero && NativeMethods.GetWindowRect(ownerHwnd, out var ownerRect)
+            && ownerRect.Right > ownerRect.Left && ownerRect.Bottom > ownerRect.Top)
+        {
+            ownerLeft = ownerRect.Left / scaleX;
+            ownerTop = ownerRect.Top / scaleY;
+            ownerWidth = (ownerRect.Right - ownerRect.Left) / scaleX;
+            ownerHeight = (ownerRect.Bottom - ownerRect.Top) / scaleY;
+        }
+        if (ownerWidth <= 0 || ownerHeight <= 0) return;
+
+        var targetLeft = ownerLeft + (ownerWidth - dialogWidth) / 2;
+        var targetTop = ownerTop + (ownerHeight - dialogHeight) / 2;
+
+        if (ownerHwnd != IntPtr.Zero)
+        {
+            var work = System.Windows.Forms.Screen.FromHandle(ownerHwnd).WorkingArea;
+            var workLeft = work.Left / scaleX;
+            var workTop = work.Top / scaleY;
+            var workRight = work.Right / scaleX;
+            var workBottom = work.Bottom / scaleY;
+            targetLeft = Math.Max(workLeft, Math.Min(targetLeft, workRight - dialogWidth));
+            targetTop = Math.Max(workTop, Math.Min(targetTop, workBottom - dialogHeight));
+        }
+
+        dialog.Left = Math.Round(targetLeft);
+        dialog.Top = Math.Round(targetTop);
+    }
+
     private void ShowHostedModalDialog(Window dialog)
     {
         WindowHost.SuspendOverlayZOrder();
+        var guardPushed = false;
         try
         {
             dialog.Owner = this;
@@ -25,19 +70,7 @@ public partial class MainWindow
             dialog.WindowStartupLocation = WindowStartupLocation.Manual;
             dialog.SourceInitialized += (_, _) =>
             {
-                // WPF coordinates are DIPs for both the owner and dialog. The
-                // actual owner bounds already reflect expanded/collapsed sidebar,
-                // maximized state and the current display DPI.
-                var ownerWidth = ActualWidth;
-                var ownerHeight = ActualHeight;
-                var dialogWidth = dialog.Width;
-                var dialogHeight = dialog.Height;
-                if (ownerWidth > 0 && ownerHeight > 0
-                    && double.IsFinite(dialogWidth) && double.IsFinite(dialogHeight))
-                {
-                    dialog.Left = Left + (ownerWidth - dialogWidth) / 2;
-                    dialog.Top = Top + (ownerHeight - dialogHeight) / 2;
-                }
+                CenterHostedModalDialog(dialog);
 
                 if (PresentationSource.FromVisual(dialog) is HwndSource hwnd)
                     hwnd.AddHook((IntPtr window, int message, IntPtr wParam, IntPtr lParam, ref bool handled) =>
@@ -85,24 +118,40 @@ public partial class MainWindow
                     }
                 }
                 BeginModalInputGuard(dialog);
+                guardPushed = true;
             };
             // ShowDialog disables the other UI-thread windows. Create the
             // native hit-test shield after that transition, not before it.
-            // The shield is never globally topmost and is disposed on close.
-            dialog.Loaded += (_, _) => _ = Dispatcher.BeginInvoke(
-                System.Windows.Threading.DispatcherPriority.Background,
-                new Action(EnsureModalClickShield));
+            // Also re-center SizeToContent dialogs once ActualHeight is measured.
+            dialog.Loaded += (_, _) =>
+            {
+                CenterHostedModalDialog(dialog);
+                _ = Dispatcher.BeginInvoke(
+                    System.Windows.Threading.DispatcherPriority.Background,
+                    new Action(EnsureModalClickShield));
+            };
             dialog.Closed += (_, _) =>
             {
                 LogModalZOrder($"closed dialog={dialog.GetType().Name}");
-                EndModalInputGuard();
+                if (guardPushed)
+                {
+                    guardPushed = false;
+                    EndModalInputGuard(dialog);
+                }
             };
             dialog.ShowDialog();
         }
         finally
         {
-            EndModalInputGuard();
+            if (guardPushed)
+            {
+                EndModalInputGuard(dialog);
+            }
             WindowHost.ResumeOverlayZOrder();
+            WindowHost.EnsureShellAboveClient();
+            _ = Dispatcher.BeginInvoke(
+                System.Windows.Threading.DispatcherPriority.Input,
+                new Action(() => WindowHost.EnsureShellAboveClient()));
         }
     }
 }
