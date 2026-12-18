@@ -31,10 +31,6 @@ internal static class NativeMethods
     internal const long WS_VISIBLE = 0x10000000L;
     internal const long WS_MINIMIZE = 0x20000000L;
     internal const long WS_MAXIMIZE = 0x01000000L;
-    internal const long WS_CAPTION = 0x00C00000L;
-    internal const long WS_THICKFRAME = 0x00040000L;
-    internal const long WS_SYSMENU = 0x00080000L;
-    internal const long WS_MINIMIZEBOX = 0x00020000L;
     internal const long WS_MAXIMIZEBOX = 0x00010000L;
     internal const long WS_CLIPCHILDREN = 0x02000000L;
     internal const long WS_CLIPSIBLINGS = 0x04000000L;
@@ -43,7 +39,6 @@ internal static class NativeMethods
     internal const long WS_EX_TOPMOST = 0x00000008L;
 
     internal const int SW_HIDE = 0;
-    internal const int SW_SHOWNORMAL = 1;
     internal const int SW_SHOWNOACTIVATE = 4;
     internal const int SW_SHOW = 5;
     internal const int SW_SHOWNA = 8;
@@ -78,16 +73,13 @@ internal static class NativeMethods
     // it to DWM's native theme so an already-running client also recovers.
     internal const int LegacyHostedClientChromeColorRef = 0x00E6E1E1;
     internal const uint WM_CLOSE = 0x0010;
-    internal const uint WM_ACTIVATE = 0x0006;
     internal const uint WM_ACTIVATEAPP = 0x001C;
-    internal const uint WM_NCACTIVATE = 0x0086;
     internal const uint WM_CANCELMODE = 0x001F;
     internal const uint WM_EXITSIZEMOVE = 0x0232;
     internal const int WM_WTSSESSION_CHANGE = 0x02B1;
     internal const int WM_DPICHANGED = 0x02E0;
     internal const int WTS_SESSION_UNLOCK = 0x8;
     internal const int NOTIFY_FOR_THIS_SESSION = 0;
-    internal const int WA_ACTIVE = 1;
     internal const uint EVENT_SYSTEM_MOVESIZESTART = 0x000A;
     internal const uint EVENT_SYSTEM_MOVESIZEEND = 0x000B;
     internal const uint EVENT_OBJECT_SHOW = 0x8002;
@@ -103,14 +95,10 @@ internal static class NativeMethods
     internal const int HSHELL_WINDOWDESTROYED = 2;
     internal const int HSHELL_FLASH = 0x8006;
     internal const uint FLASHW_STOP = 0x00000000;
-    internal const uint FLASHW_CAPTION = 0x00000001;
     internal const uint FLASHW_TRAY = 0x00000002;
-    internal const uint FLASHW_ALL = FLASHW_CAPTION | FLASHW_TRAY;
-    internal const uint FLASHW_TIMER = 0x00000004;
     internal const uint FLASHW_TIMERNOFG = 0x0000000C;
     internal const uint RDW_INVALIDATE = 0x0001;
     internal const uint RDW_ERASE = 0x0004;
-    internal const uint RDW_UPDATENOW = 0x0100;
     internal const uint RDW_FRAME = 0x0400;
 
     [StructLayout(LayoutKind.Sequential)]
@@ -256,16 +244,10 @@ internal static class NativeMethods
     internal static extern IntPtr GetWindow(IntPtr hWnd, uint uCmd);
 
     [DllImport("user32.dll")]
-    internal static extern IntPtr GetParent(IntPtr hWnd);
-
-    [DllImport("user32.dll")]
     internal static extern IntPtr GetAncestor(IntPtr hWnd, uint flags);
 
     [DllImport("user32.dll")]
     internal static extern IntPtr WindowFromPoint(POINT point);
-
-    [DllImport("user32.dll")]
-    internal static extern IntPtr SetActiveWindow(IntPtr hWnd);
 
     [DllImport("user32.dll")]
     internal static extern IntPtr GetForegroundWindow();
@@ -320,13 +302,6 @@ internal static class NativeMethods
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     internal static extern bool ClientToScreen(IntPtr hWnd, ref POINT point);
-
-    [DllImport("user32.dll")]
-    internal static extern IntPtr SetFocus(IntPtr hWnd);
-
-    [DllImport("user32.dll")]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    internal static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool attach);
 
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
@@ -433,8 +408,44 @@ internal static class NativeMethods
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
     internal static extern IntPtr GetModuleHandle(string? lpModuleName);
 
-    [DllImport("kernel32.dll")]
-    internal static extern uint GetCurrentThreadId();
+    internal static long? TryGetProcessStartUtcTicksFast(int processId)
+    {
+        if (processId <= 0) return null;
+        var handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, processId);
+        if (handle == IntPtr.Zero) return null;
+        try
+        {
+            if (GetExitCodeProcess(handle, out var exitCode) && exitCode != STILL_ACTIVE)
+                return null;
+            return GetProcessTimes(handle, out var creationFileTime, out _, out _, out _)
+                ? DateTime.FromFileTimeUtc(creationFileTime).Ticks
+                : null;
+        }
+        catch
+        {
+            return null;
+        }
+        finally
+        {
+            CloseHandle(handle);
+        }
+    }
+
+    internal static string ReadWindowTitle(IntPtr handle)
+    {
+        var length = Math.Min(1024, GetWindowTextLength(handle) + 1);
+        if (length <= 1) return string.Empty;
+        var builder = new StringBuilder(length);
+        GetWindowText(handle, builder, builder.Capacity);
+        return builder.ToString();
+    }
+
+    internal static string ReadWindowClass(IntPtr handle)
+    {
+        var builder = new StringBuilder(256);
+        GetClassName(handle, builder, builder.Capacity);
+        return builder.ToString();
+    }
 
     internal const uint PROCESS_TERMINATE = 0x0001;
     internal const uint PROCESS_SYNCHRONIZE = 0x00100000;

@@ -10,8 +10,20 @@ namespace JuChuang.Services;
 /// JNest 本地诊断日志。仅记录窗口/账号状态与资料解析阶段；
 /// 不记录聊天内容、数据库密钥、解密数据库内容或头像文件路径。
 /// </summary>
-public static class DiagnosticLogService
+public static partial class DiagnosticLogService
 {
+    private static readonly string CachedUserProfile =
+        Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+    private static readonly string CachedUserName = Environment.UserName;
+
+    [GeneratedRegex(@"[A-Z]:[\\/]Users[\\/][^\\/\r\n]+", RegexOptions.IgnoreCase)]
+    private static partial Regex UserPathRegex();
+
+    [GeneratedRegex(@"(xwechat_files|WeChat Files)([\\/])(?!all_users\b|Applet\b|WMPF\b)([^\\/\r\n]+)", RegexOptions.IgnoreCase)]
+    private static partial Regex WeChatAccountDirRegex();
+
+    [GeneratedRegex(@"\bwxid_[A-Za-z0-9_-]+\b", RegexOptions.IgnoreCase)]
+    private static partial Regex WxidRegex();
     private static readonly object SyncRoot = new();
     private const int RetentionDays = 7;
     private const long MaximumFileBytes = 10L * 1024 * 1024;
@@ -209,32 +221,25 @@ public static class DiagnosticLogService
         var redacted = value;
         try
         {
-            var userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-            if (!string.IsNullOrWhiteSpace(userProfile))
+            if (!string.IsNullOrWhiteSpace(CachedUserProfile))
             {
                 redacted = redacted.Replace(
-                    userProfile,
+                    CachedUserProfile,
                     "%USERPROFILE%",
                     StringComparison.OrdinalIgnoreCase);
             }
 
             // 诊断信息有时来自数据库/客户端保存的旧路径，不一定属于当前 Windows
             // 登录用户。统一遮掉任意 C:\Users\<name> 或正斜杠形式前缀，避免泄露用户名。
-            redacted = Regex.Replace(
-                redacted,
-                @"(?i)[A-Z]:[\\/]Users[\\/][^\\/\r\n]+",
-                "%USERPROFILE%");
+            redacted = UserPathRegex().Replace(redacted, "%USERPROFILE%");
 
             // 遮蔽微信数据目录下的账号子目录名（兼容非 wxid_ 开头的自定义微信号）。
-            redacted = Regex.Replace(
-                redacted,
-                @"(?i)(xwechat_files|WeChat Files)([\\/])(?!all_users\b|Applet\b|WMPF\b)([^\\/\r\n]+)",
-                "$1$2<account>");
+            redacted = WeChatAccountDirRegex().Replace(redacted, "$1$2<account>");
 
-            if (!string.IsNullOrWhiteSpace(Environment.UserName))
+            if (!string.IsNullOrWhiteSpace(CachedUserName))
             {
                 redacted = redacted.Replace(
-                    Environment.UserName,
+                    CachedUserName,
                     "<user>",
                     StringComparison.OrdinalIgnoreCase);
             }
@@ -248,10 +253,7 @@ public static class DiagnosticLogService
             }
 
             // 当 AccountId 还没成功绑定时，detail 里仍可能出现 wxid_*。
-            redacted = Regex.Replace(
-                redacted,
-                @"(?i)\bwxid_[A-Za-z0-9_-]+\b",
-                "<account>");
+            redacted = WxidRegex().Replace(redacted, "<account>");
         }
         catch
         {
@@ -317,11 +319,13 @@ public static class DiagnosticLogService
     // once the UTF-8 byte cap would be exceeded (no truncate of live entries).
     private static string ResolveActiveLogPath(int bytesToAppend)
     {
-        var basePath = CurrentLogPath;
+        var today = DateTime.UtcNow.ToString("yyyyMMdd", System.Globalization.CultureInfo.InvariantCulture);
+        var root = LogRoot;
         for (var index = 0; index < 10000; index++)
         {
-            var path = index == 0 ? basePath
-                : Path.Combine(LogRoot, $"diagnostics-{DateTime.UtcNow:yyyyMMdd}-{index:D3}.log");
+            var path = index == 0
+                ? Path.Combine(root, $"diagnostics-{today}.log")
+                : Path.Combine(root, $"diagnostics-{today}-{index:D3}.log");
             var file = new FileInfo(path);
             if (!file.Exists || file.Length + bytesToAppend <= MaximumFileBytes)
                 return path;

@@ -49,11 +49,16 @@ public partial class MainWindow
 
     private void StopBadgePolling()
     {
-        _badgePollTimer?.Stop();
-        _badgePollTimer = null;
+        if (_badgePollTimer is not null)
+        {
+            _badgePollTimer.Stop();
+            _badgePollTimer.Tick -= BadgePollTimer_Tick;
+            _badgePollTimer = null;
+        }
         _queuedImmediateBadgeScans.Clear();
         _pendingBadgeRechecks.Clear();
         _recentBadgeScans.Clear();
+        _badgeStableState.Clear();
         _foregroundCalibrationPending = false;
     }
 

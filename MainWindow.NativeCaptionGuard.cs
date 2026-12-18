@@ -224,6 +224,12 @@ public partial class MainWindow
     private void CaptionGuardRefreshTimer_Tick(object? sender, EventArgs e)
     {
         if (_isClosing) return;
+        if (IsManagerMinimizedOrHidden)
+        {
+            _guardedClient = IntPtr.Zero;
+            RefreshModalClickShield();
+            return;
+        }
         try
         {
             RefreshNativeCaptionGuard();
