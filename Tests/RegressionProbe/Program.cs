@@ -594,13 +594,13 @@ internal static class Program
             root.Measure(new Size(window.Width, window.Height));
             root.Arrange(new Rect(0, 0, window.Width, window.Height));
             var outerRatio = window.Width / window.Height;
-            Assert(window.Width == 1285 && window.Height == 842,
-                $"main window dimensions are {window.Width}x{window.Height}, expected 1285x842 DIP");
-            Assert(Math.Abs(outerRatio - (1285.0 / 842.0)) < 0.001,
-                $"main window ratio is {outerRatio:F4}, expected 1.5261");
+            Assert(window.Width == 1166 && window.Height == 753,
+                $"main window dimensions are {window.Width}x{window.Height}, expected 1166x753 DIP");
+            Assert(Math.Abs(outerRatio - (1166.0 / 753.0)) < 0.001,
+                $"main window ratio is {outerRatio:F4}, expected 1.5485");
             var clientRatio = client.ActualWidth / client.ActualHeight;
             Assert(clientRatio is > 1.35 and < 1.41,
-                $"native client ratio is {clientRatio:F4}; the 1.526 outer frame did not preserve its workspace bounds");
+                $"native client ratio is {clientRatio:F4}; the outer frame did not preserve its workspace bounds");
             Assert(sidebar.Width.Value == 280, "the account sidebar lost its readable width");
         }
         finally { CloseWithoutPrompt(window); }
@@ -616,14 +616,14 @@ internal static class Program
             var sidebar = (System.Windows.Controls.ColumnDefinition)Field(window, "SidebarColumn")!;
             Call(window, "SidebarToggle_Click", window, new RoutedEventArgs());
             Assert(sidebar.Width.Value == 64, "sidebar did not collapse to the 64 DIP rail");
-            // Client height is 842 - 44 - 32 - 32 = 734; at the 1.50 target the
-            // client is 1101 wide, so the collapsed frame is 1101 + 64 = 1165.
-            Assert(window.Width == 1165,
-                $"collapsed frame width is {window.Width}, expected 1165 DIP (client 1101x734 at 1.50)");
+            // Client height is 753 - 44 - 32 - 32 = 645; at the 1.50 target the
+            // client is 968 wide, so the collapsed frame is 968 + 64 = 1032.
+            Assert(window.Width == 1032,
+                $"collapsed frame width is {window.Width}, expected 1032 DIP (client 968x645 at 1.50)");
             Call(window, "SidebarToggle_Click", window, new RoutedEventArgs());
             Assert(sidebar.Width.Value == 280, "sidebar did not expand back to 280 DIP");
-            Assert(window.Width == 1285,
-                $"expanded frame width is {window.Width}, expected the restored 1285 DIP");
+            Assert(window.Width == 1166,
+                $"expanded frame width is {window.Width}, expected the restored 1166 DIP");
         }
         finally { CloseWithoutPrompt(window); }
         return Task.CompletedTask;
