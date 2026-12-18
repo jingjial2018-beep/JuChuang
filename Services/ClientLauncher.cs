@@ -565,7 +565,7 @@ public static class ClientLauncher
     [DllImport("kernel32.dll")]
     private static extern IntPtr LocalFree(IntPtr hMem);
 
-    [DllImport("advapi32.dll", SetLastError = true)]
+    [DllImport("advapi32.dll")]
     private static extern uint GetSecurityInfo(
         IntPtr handle,
         int objectType,
@@ -576,7 +576,7 @@ public static class ClientLauncher
         out IntPtr sacl,
         out IntPtr securityDescriptor);
 
-    [DllImport("advapi32.dll", SetLastError = true)]
+    [DllImport("advapi32.dll")]
     private static extern uint SetSecurityInfo(
         IntPtr handle,
         int objectType,

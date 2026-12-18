@@ -57,8 +57,11 @@ public sealed class AppSettings
 
     private static readonly object SaveLock = new();
     private static readonly JsonSerializerOptions SerializerOptions = new() { WriteIndented = true };
+    private static readonly PropertyInfo[] CopyableProperties =
+        typeof(AppSettings).GetProperties(BindingFlags.Public | BindingFlags.Instance)
+            .Where(p => p.CanRead && p.CanWrite).ToArray();
     private const int MaximumKeptCopies = 3;
-    private static DateTime _lastProblemNoticeUtc = DateTime.MinValue;
+    private static long _lastProblemNoticeTicks;
 
     // 最近一次成功 Load/Save 之后内存设置的快照，作为与磁盘版本做三方合并时的“共同祖先”。
     // 实例字段而不是静态字段：每个 AppSettings 实例各自记录自己读到/写出的版本。
@@ -343,12 +346,10 @@ public sealed class AppSettings
 
     private void CopyFrom(AppSettings source)
     {
-        foreach (var property in typeof(AppSettings).GetProperties(BindingFlags.Public | BindingFlags.Instance))
+        for (var i = 0; i < CopyableProperties.Length; i++)
         {
-            if (property.CanRead && property.CanWrite)
-            {
-                property.SetValue(this, property.GetValue(source));
-            }
+            var property = CopyableProperties[i];
+            property.SetValue(this, property.GetValue(source));
         }
     }
 
@@ -380,7 +381,17 @@ public sealed class AppSettings
             }
             else
             {
-                File.Move(temporaryPath, SettingsPath);
+                try
+                {
+                    File.Move(temporaryPath, SettingsPath);
+                }
+                catch (IOException) when (File.Exists(SettingsPath))
+                {
+                    if (updateBackup)
+                        File.Replace(temporaryPath, SettingsPath, BackupPath, ignoreMetadataErrors: true);
+                    else
+                        File.Move(temporaryPath, SettingsPath, overwrite: true);
+                }
             }
         }
         catch
@@ -392,13 +403,17 @@ public sealed class AppSettings
 
     private static void RaiseSaveProblem(string message)
     {
-        var now = DateTime.UtcNow;
-        if (now - _lastProblemNoticeUtc < ProblemNoticeInterval)
+        var nowTicks = DateTime.UtcNow.Ticks;
+        var lastTicks = Interlocked.Read(ref _lastProblemNoticeTicks);
+        if (lastTicks != 0 && nowTicks - lastTicks < ProblemNoticeInterval.Ticks)
         {
             return; // 同样的问题在一分钟内只提示一次。
         }
 
-        _lastProblemNoticeUtc = now;
+        if (Interlocked.CompareExchange(ref _lastProblemNoticeTicks, nowTicks, lastTicks) != lastTicks)
+        {
+            return;
+        }
         try
         {
             SaveProblem?.Invoke(message);

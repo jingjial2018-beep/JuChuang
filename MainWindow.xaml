@@ -11,10 +11,10 @@
         Title="JNest"
         Icon="Assets/taskbar.ico"
         ShowInTaskbar="True"
-        Width="1285"
-        Height="842"
-        MinWidth="1060"
-        MinHeight="842"
+        Width="1115"
+        Height="752"
+        MinWidth="960"
+        MinHeight="752"
         WindowStartupLocation="CenterScreen"
         WindowStyle="None"
         ResizeMode="CanMinimize"
@@ -363,7 +363,7 @@
 
             <Grid x:Name="WorkspaceContentGrid" Grid.Row="1">
                 <Grid.ColumnDefinitions>
-                    <ColumnDefinition x:Name="SidebarColumn" Width="280" />
+                    <ColumnDefinition x:Name="SidebarColumn" Width="230" />
                     <!-- Keep the original Grid.Column indices without a visible or interactive divider. -->
                     <ColumnDefinition Width="0" />
                     <ColumnDefinition Width="*" />
@@ -425,7 +425,7 @@
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition x:Name="AccountAvatarColumn" Width="60" />
                                             <ColumnDefinition Width="*" />
-                                            <ColumnDefinition x:Name="AccountCloseColumn" Width="30" />
+                                            <ColumnDefinition x:Name="AccountCloseColumn" Width="24" />
                                         </Grid.ColumnDefinitions>
                                         <Grid x:Name="AccountAvatarGrid" Width="52" Height="52" VerticalAlignment="Center" HorizontalAlignment="Center" ClipToBounds="False">
                                             <Ellipse x:Name="WeChatFallbackIcon" Width="48" Height="48" Visibility="Collapsed">
@@ -577,7 +577,7 @@
                         <!-- 通铺式嵌入：原生窗口直接铺满整个工作区，不做卡片包装
                              （无留白/无边框/无圆角/无投影）。窗口左右紧贴侧栏与外壳，
                              视觉上作为界面的一部分存在，而非悬浮的独立卡片。 -->
-                        <Grid x:Name="ClientHostFrame" Margin="0,0,2,2">
+                        <Grid x:Name="ClientHostFrame" Margin="0,0,1,1">
                             <controls:ExternalWindowHost x:Name="WindowHost" Visibility="Collapsed" />
                             <!-- 镂空外壳圆角抗锯齿描边：仅在嵌入窗口可见时显示，覆盖 GDI 区域边缘 -->
                             <Border x:Name="HolePunchFrameBorder"

@@ -98,6 +98,8 @@ public partial class MainWindow
         }
     }
 
+    private (int X, int Y, int Width, int Height, bool Visible) _lastModalShieldBounds;
+
     private void RefreshModalClickShield()
     {
         if (_modalClickShieldHwnd == IntPtr.Zero || !NativeMethods.IsWindow(_modalClickShieldHwnd))
@@ -107,7 +109,11 @@ public partial class MainWindow
             || WindowState == WindowState.Minimized || !WindowHost.IsVisible
             || WindowHost.ActualWidth < 1 || WindowHost.ActualHeight < 1)
         {
-            NativeMethods.ShowWindow(_modalClickShieldHwnd, NativeMethods.SW_HIDE);
+            if (_lastModalShieldBounds.Visible)
+            {
+                NativeMethods.ShowWindow(_modalClickShieldHwnd, NativeMethods.SW_HIDE);
+                _lastModalShieldBounds = default;
+            }
             return;
         }
 
@@ -126,11 +132,15 @@ public partial class MainWindow
             if (!IsWindowEnabled(_modalClickShieldHwnd))
                 EnableWindow(_modalClickShieldHwnd, true);
 
+            var nextBounds = (x, y, width, height, true);
+            if (nextBounds == _lastModalShieldBounds) return;
+
             // Never promote its Z order from a background timer: doing so
             // could put a click shield above Chrome or another application.
             NativeMethods.SetWindowPos(_modalClickShieldHwnd, NativeMethods.HWND_TOP,
                 x, y, width, height,
                 NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_NOZORDER | NativeMethods.SWP_SHOWWINDOW);
+            _lastModalShieldBounds = nextBounds;
         }
         catch (InvalidOperationException)
         {

@@ -1,6 +1,7 @@
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.Drawing.Text;
+using System.Numerics;
 using System.Runtime.InteropServices;
 using System.Text;
 using JuChuang.Models;
@@ -14,6 +15,10 @@ internal sealed class BadgeDetector
 {
     private const int NormalizedWidth = 20;
     private const int NormalizedHeight = 28;
+    private const int NormalizedBitCount = NormalizedWidth * NormalizedHeight;
+    private const int PackedWordCount = (NormalizedBitCount + 63) / 64; // 9 ulongs = 576 bits
+    private static readonly bool BadgeDiagnosticEnabled =
+        string.Equals(Environment.GetEnvironmentVariable("JNEST_BADGE_DIAGNOSTIC"), "1", StringComparison.Ordinal);
     private static readonly Lazy<IReadOnlyDictionary<char, GlyphTemplate[]>> Templates =
         new(CreateTemplates, LazyThreadSafetyMode.ExecutionAndPublication);
 
@@ -84,8 +89,7 @@ internal sealed class BadgeDetector
             var dpiScale = dpi > 0 ? Math.Clamp(dpi / 96.0, 0.75, 4.0) : 1.0;
             // Optional diagnostics: only numeric OCR/rectangle metadata; no pixels,
             // message content, contact names or account identifiers are recorded.
-            var trace = Environment.GetEnvironmentVariable("JNEST_BADGE_DIAGNOSTIC") == "1"
-                ? new StringBuilder() : null;
+            var trace = BadgeDiagnosticEnabled ? new StringBuilder() : null;
             var result = AnalyzeBitmap(bitmap, kind, dpiScale,
                 trace is null ? null : line => trace.Append(line).Append(';'));
             return new BadgeCaptureAttempt(
@@ -129,20 +133,21 @@ internal sealed class BadgeDetector
         try
         {
             // PrintWindow renders the full client, but recognition needs only the
-            // left navigation strip. Rent from ArrayPool to avoid repeated LOH allocations.
+            // upper-left navigation strip. Rent from ArrayPool to avoid repeated LOH allocations.
             var region = GetSearchRegion(bitmap.Width, bitmap.Height, kind, dpiScale);
             var copiedStride = checked((region.Right + 1) * 4);
-            var totalBytes = checked(copiedStride * bitmap.Height);
+            var copiedRows = Math.Min(bitmap.Height, region.Bottom + (int)Math.Ceiling(128 * dpiScale) + 1);
+            var totalBytes = checked(copiedStride * copiedRows);
             var pixels = System.Buffers.ArrayPool<byte>.Shared.Rent(totalBytes);
             try
             {
-                for (var y = 0; y < bitmap.Height; y++)
+                for (var y = 0; y < copiedRows; y++)
                 {
                     Marshal.Copy(IntPtr.Add(data.Scan0, y * data.Stride),
                         pixels, y * copiedStride, copiedStride);
                 }
-                return DetectPixels(pixels, bitmap.Width, bitmap.Height,
-                    copiedStride, kind, dpiScale, trace);
+                return DetectPixels(pixels, bitmap.Width, copiedRows,
+                    copiedStride, region, kind, dpiScale, trace);
             }
             finally
             {
@@ -199,13 +204,13 @@ internal sealed class BadgeDetector
         int width,
         int height,
         int stride,
+        RelativeRegion region,
         ClientKind kind,
         double dpiScale,
         Action<string>? trace)
     {
         // 只扫描左侧导航栏的聊天入口。这样不会把会话列表、通话页或归档页的
         // 角标误当成账号总未读数，也大幅减少截图识别开销。
-        var region = GetSearchRegion(width, height, kind, dpiScale);
         if (!HasRenderedNavigation(pixels, stride, region, dpiScale))
         {
             trace?.Invoke("navigation strip is blank");
@@ -350,42 +355,47 @@ internal sealed class BadgeDetector
             return [];
         }
 
-        var badgeMask = new bool[scanWidth * scanHeight];
-        for (var y = region.Top; y <= region.Bottom; y++)
+        var maskLength = scanWidth * scanHeight;
+        var badgeMask = System.Buffers.ArrayPool<bool>.Shared.Rent(maskLength);
+        var visited = System.Buffers.ArrayPool<bool>.Shared.Rent(maskLength);
+        try
         {
-            for (var x = region.Left; x <= region.Right; x++)
+            Array.Clear(visited, 0, maskLength);
+            for (var y = region.Top; y <= region.Bottom; y++)
             {
-                ReadPixel(pixels, stride, x, y, out var red, out var green, out var blue);
-                badgeMask[(y - region.Top) * scanWidth + x - region.Left] =
-                    IsBadgeColor(red, green, blue, kind);
-            }
-        }
-
-        var visited = new bool[badgeMask.Length];
-        var candidates = new List<BadgeBox>(4);
-        var minHeight = kind == ClientKind.WhatsApp
-            ? Math.Max(8, (int)Math.Round(12 * dpiScale))
-            : Math.Max(7, ScaleBadgeCoordinate(7, dpiScale));
-        var maxHeight = kind == ClientKind.WhatsApp
-            ? Math.Max(minHeight, (int)Math.Round(58 * dpiScale))
-            : Math.Max(minHeight, ScaleBadgeCoordinate(53, dpiScale));
-        var maxWidth = kind == ClientKind.WhatsApp
-            ? Math.Max(minHeight, (int)Math.Round(120 * dpiScale))
-            : Math.Max(minHeight, ScaleBadgeCoordinate(102, dpiScale));
-
-        for (var localY = 0; localY < scanHeight; localY++)
-        {
-            for (var localX = 0; localX < scanWidth; localX++)
-            {
-                var start = localY * scanWidth + localX;
-                if (visited[start] || !badgeMask[start])
+                var localRow = (y - region.Top) * scanWidth;
+                for (var x = region.Left; x <= region.Right; x++)
                 {
-                    continue;
+                    ReadPixel(pixels, stride, x, y, out var red, out var green, out var blue);
+                    badgeMask[localRow + x - region.Left] = IsBadgeColor(red, green, blue, kind);
                 }
+            }
 
-                var stack = new Stack<int>();
-                stack.Push(start);
-                visited[start] = true;
+            var candidates = new List<BadgeBox>(4);
+            var minHeight = kind == ClientKind.WhatsApp
+                ? Math.Max(8, (int)Math.Round(12 * dpiScale))
+                : Math.Max(7, ScaleBadgeCoordinate(7, dpiScale));
+            var maxHeight = kind == ClientKind.WhatsApp
+                ? Math.Max(minHeight, (int)Math.Round(58 * dpiScale))
+                : Math.Max(minHeight, ScaleBadgeCoordinate(53, dpiScale));
+            var maxWidth = kind == ClientKind.WhatsApp
+                ? Math.Max(minHeight, (int)Math.Round(120 * dpiScale))
+                : Math.Max(minHeight, ScaleBadgeCoordinate(102, dpiScale));
+            var stack = new Stack<int>(64);
+
+            for (var localY = 0; localY < scanHeight; localY++)
+            {
+                for (var localX = 0; localX < scanWidth; localX++)
+                {
+                    var start = localY * scanWidth + localX;
+                    if (visited[start] || !badgeMask[start])
+                    {
+                        continue;
+                    }
+
+                    stack.Clear();
+                    stack.Push(start);
+                    visited[start] = true;
                 var minX = localX;
                 var maxX = localX;
                 var minY = localY;
@@ -450,7 +460,13 @@ internal sealed class BadgeDetector
             }
         }
 
-        return candidates;
+            return candidates;
+        }
+        finally
+        {
+            System.Buffers.ArrayPool<bool>.Shared.Return(badgeMask);
+            System.Buffers.ArrayPool<bool>.Shared.Return(visited);
+        }
     }
 
     private static BadgeBox? SelectWeChatNavigationBadge(IReadOnlyList<BadgeBox> candidates,
@@ -687,7 +703,8 @@ internal sealed class BadgeDetector
     private static List<CharacterBox> FindCharacterSegments(bool[] mask, int width, int height)
     {
         var minimumColumnPixels = Math.Max(1, height / 12);
-        var columns = new int[width];
+        Span<int> columns = width <= 256 ? stackalloc int[width] : new int[width];
+        columns.Clear();
         for (var x = 0; x < width; x++)
         {
             for (var y = 0; y < height; y++)
@@ -776,48 +793,67 @@ internal sealed class BadgeDetector
     private static CharacterMatch RecognizeCharacter(bool[] observed)
     {
         var observedDilated = Dilate(observed);
-        var matches = new List<(char Character, double Score)>();
+        Span<ulong> observedBits = stackalloc ulong[PackedWordCount];
+        Span<ulong> observedDilatedBits = stackalloc ulong[PackedWordCount];
+        var observedCount = PackWords(observed, observedBits);
+        PackWords(observedDilated, observedDilatedBits);
+        if (observedCount == 0)
+        {
+            return new CharacterMatch('\0', 0, 0);
+        }
+
+        var bestChar = '\0';
+        var bestScore = -1.0;
+        var secondScore = 0.0;
         foreach (var pair in Templates.Value)
         {
-            var best = pair.Value.Max(template => Compare(observed, observedDilated, template));
-            matches.Add((pair.Key, best));
+            var templates = pair.Value;
+            var charBest = 0.0;
+            for (var i = 0; i < templates.Length; i++)
+            {
+                var score = Compare(observedBits, observedDilatedBits, observedCount, templates[i]);
+                if (score > charBest) charBest = score;
+            }
+
+            if (charBest > bestScore)
+            {
+                secondScore = bestScore > 0 ? bestScore : 0;
+                bestScore = charBest;
+                bestChar = pair.Key;
+            }
+            else if (charBest > secondScore)
+            {
+                secondScore = charBest;
+            }
         }
 
-        var ordered = matches.OrderByDescending(item => item.Score).Take(2).ToArray();
-        if (ordered.Length == 0 || ordered[0].Score < 0.52)
+        if (bestScore < 0.52)
         {
-            return new CharacterMatch('\0', ordered.FirstOrDefault().Score, 0);
+            return new CharacterMatch('\0', bestScore > 0 ? bestScore : 0, 0);
         }
 
-        var second = ordered.Length > 1 ? ordered[1].Score : 0;
-        return new CharacterMatch(ordered[0].Character, ordered[0].Score, ordered[0].Score - second);
+        return new CharacterMatch(bestChar, bestScore, bestScore - secondScore);
     }
 
-    private static double Compare(bool[] observed, bool[] observedDilated, GlyphTemplate template)
+    private static double Compare(
+        ReadOnlySpan<ulong> observedBits,
+        ReadOnlySpan<ulong> observedDilatedBits,
+        int observedCount,
+        GlyphTemplate template)
     {
-        var observedCount = 0;
-        var observedMatches = 0;
-        var templateMatches = 0;
-        for (var index = 0; index < observed.Length; index++)
-        {
-            if (observed[index])
-            {
-                observedCount++;
-                if (template.Dilated[index])
-                {
-                    observedMatches++;
-                }
-            }
-
-            if (template.Mask[index] && observedDilated[index])
-            {
-                templateMatches++;
-            }
-        }
-
-        if (observedCount == 0 || template.ForegroundCount == 0)
+        if (template.ForegroundCount == 0)
         {
             return 0;
+        }
+
+        var observedMatches = 0;
+        var templateMatches = 0;
+        var templateMask = template.MaskBits;
+        var templateDilated = template.DilatedBits;
+        for (var w = 0; w < PackedWordCount; w++)
+        {
+            observedMatches += BitOperations.PopCount(observedBits[w] & templateDilated[w]);
+            templateMatches += BitOperations.PopCount(templateMask[w] & observedDilatedBits[w]);
         }
 
         var precision = (double)observedMatches / observedCount;
@@ -873,7 +909,7 @@ internal sealed class BadgeDetector
 
         return result.ToDictionary(
             pair => pair.Key,
-            pair => pair.Value.DistinctBy(template => Convert.ToBase64String(PackBits(template.Mask))).ToArray());
+            pair => pair.Value.DistinctBy(template => string.Join(',', template.MaskBits)).ToArray());
     }
 
     private static GlyphTemplate? RenderTemplate(char character, Font font)
@@ -953,7 +989,11 @@ internal sealed class BadgeDetector
             sourceWidth,
             sourceHeight,
             new CharacterBox(0, 0, sourceWidth - 1, sourceHeight - 1));
-        return new GlyphTemplate(normalized, Dilate(normalized), normalized.Count(value => value));
+        var maskBits = new ulong[PackedWordCount];
+        var dilatedBits = new ulong[PackedWordCount];
+        var foregroundCount = PackWords(normalized, maskBits);
+        PackWords(Dilate(normalized), dilatedBits);
+        return new GlyphTemplate(maskBits, dilatedBits, foregroundCount);
     }
 
     private static bool[] Dilate(bool[] source)
@@ -987,18 +1027,20 @@ internal sealed class BadgeDetector
         return result;
     }
 
-    private static byte[] PackBits(bool[] values)
+    private static int PackWords(bool[] values, Span<ulong> destination)
     {
-        var result = new byte[(values.Length + 7) / 8];
+        destination.Clear();
+        var count = 0;
         for (var index = 0; index < values.Length; index++)
         {
             if (values[index])
             {
-                result[index / 8] |= (byte)(1 << index % 8);
+                destination[index >> 6] |= 1UL << (index & 63);
+                count++;
             }
         }
 
-        return result;
+        return count;
     }
 
     private static bool IsBadgeColor(byte red, byte green, byte blue, ClientKind kind)
@@ -1052,7 +1094,7 @@ internal sealed class BadgeDetector
 
     private readonly record struct CharacterBox(int Left, int Top, int Right, int Bottom);
     private readonly record struct CharacterMatch(char Character, double Score, double Margin);
-    private readonly record struct GlyphTemplate(bool[] Mask, bool[] Dilated, int ForegroundCount);
+    private readonly record struct GlyphTemplate(ulong[] MaskBits, ulong[] DilatedBits, int ForegroundCount);
 }
 
 internal readonly record struct BadgeResult(

@@ -45,6 +45,8 @@ public sealed class ExternalWindowHost : HwndHost
     private IntPtr _taskbarAnchorHandle;
     private IntPtr _holePunchOwnerTarget;
     private (int OwnerW, int OwnerH, int HoleL, int HoleT, int HoleR, int HoleB, bool Maximized, uint Dpi) _lastOwnerHoleKey;
+    private (IntPtr Handle, int ClientW, int ClientH, HostInsets Insets) _lastClientClipKey;
+    private int _trailingTimerQueued;
 
     public void SetTaskbarAnchorHandle(IntPtr anchorHandle)
         => _taskbarAnchorHandle = anchorHandle;
@@ -158,6 +160,7 @@ public sealed class ExternalWindowHost : HwndHost
     private void FlushTrailingLocationRechecks(object? sender, EventArgs e)
     {
         _locationTrailingTimer.Stop();
+        Volatile.Write(ref _trailingTimerQueued, 0);
         foreach (var hwnd in _trailingLocationRechecks.Keys.ToArray())
         {
             _trailingLocationRechecks.TryRemove(hwnd, out _);
@@ -350,25 +353,13 @@ public sealed class ExternalWindowHost : HwndHost
         }
 
         var ownerRoot = GetOwnerRoot();
-        var clientOwnerRoot = GetClientOwnerRoot();
-        var popupSnapshot = _hostedWindows.Count > 1 ? CapturePopupWindowSnapshot() : null;
-        foreach (var hostedHandle in _hostedWindows.Keys)
-        {
-            if (hostedHandle != handle && NativeMethods.IsWindow(hostedHandle))
-            {
-                if (clientOwnerRoot != IntPtr.Zero
-                    && NativeMethods.GetWindow(hostedHandle, NativeMethods.GW_OWNER) != clientOwnerRoot)
-                {
-                    NativeMethods.SetWindowLongPtr(hostedHandle, NativeMethods.GWLP_HWNDPARENT, clientOwnerRoot);
-                }
-                ParkWindowOffScreen(hostedHandle, popupSnapshot);
-            }
-        }
+        ParkHostedWindows(exceptHandle: handle);
 
         _currentHandle = handle;
         if (IsClientHung(handle, "show")) return false;
         if (!_ownerMinimized && _modalDialogSuppressionCount == 0)
         {
+            _lastClientClipKey = default;
             ResizeCurrentWindow();
             NativeMethods.GetWindowThreadProcessId(handle, out var showPid);
             var showStarted = Stopwatch.GetTimestamp();
@@ -388,14 +379,14 @@ public sealed class ExternalWindowHost : HwndHost
             ScheduleActivation(handle);
             RestoreOwnedLoginDialog(handle);
         }
-        RefreshHostedWindow(handle);
-        RepairSelectedClipIfNeeded(handle);
-        var visible = VerifyHostedWindow(handle, active: true);
+        var visible = RefreshHostedWindow(handle, skipResizeAndShow: true);
         if (!visible) TraceTransitionFailure(handle, "show-verification");
         return visible;
     }
 
-    public bool RefreshHostedWindow(IntPtr handle)
+    public bool RefreshHostedWindow(IntPtr handle) => RefreshHostedWindow(handle, skipResizeAndShow: false);
+
+    private bool RefreshHostedWindow(IntPtr handle, bool skipResizeAndShow)
     {
         if (!_hostedWindows.ContainsKey(handle) || !NativeMethods.IsWindow(handle)
             || _hostHandle == IntPtr.Zero || _currentHandle != handle
@@ -406,11 +397,14 @@ public sealed class ExternalWindowHost : HwndHost
 
         if (!_ownerMinimized && _modalDialogSuppressionCount == 0)
         {
-            ResizeCurrentWindow();
             NativeMethods.GetWindowThreadProcessId(handle, out var refreshPid);
-            var showStarted = Stopwatch.GetTimestamp();
-            NativeMethods.ShowWindow(handle, NativeMethods.SW_SHOW);
-            LogSlowNativeCall("refresh-show", showStarted, (int)refreshPid);
+            if (!skipResizeAndShow)
+            {
+                ResizeCurrentWindow();
+                var showStarted = Stopwatch.GetTimestamp();
+                NativeMethods.ShowWindow(handle, NativeMethods.SW_SHOW);
+                LogSlowNativeCall("refresh-show", showStarted, (int)refreshPid);
+            }
             var redrawStarted = Stopwatch.GetTimestamp();
             var redrawn = NativeMethods.RedrawWindow(handle, IntPtr.Zero, IntPtr.Zero,
                 NativeMethods.RDW_INVALIDATE | NativeMethods.RDW_ERASE
@@ -422,6 +416,23 @@ public sealed class ExternalWindowHost : HwndHost
             return redrawn && VerifyHostedWindow(handle, active: true);
         }
         return true;
+    }
+
+    private void ParkHostedWindows(IntPtr exceptHandle = default)
+    {
+        var clientOwnerRoot = GetClientOwnerRoot();
+        var popupSnapshot = _hostedWindows.Count > 1 ? CapturePopupWindowSnapshot() : null;
+        foreach (var hostedHandle in _hostedWindows.Keys)
+        {
+            if (hostedHandle == exceptHandle || !NativeMethods.IsWindow(hostedHandle)) continue;
+            if (IsClientHung(hostedHandle, "park")) continue;
+            if (clientOwnerRoot != IntPtr.Zero
+                && NativeMethods.GetWindow(hostedHandle, NativeMethods.GW_OWNER) != clientOwnerRoot)
+            {
+                NativeMethods.SetWindowLongPtr(hostedHandle, NativeMethods.GWLP_HWNDPARENT, clientOwnerRoot);
+            }
+            ParkWindowOffScreen(hostedHandle, popupSnapshot);
+        }
     }
 
     public bool RecoverAfterSessionUnlock(IntPtr handle)
@@ -458,17 +469,7 @@ public sealed class ExternalWindowHost : HwndHost
         if (minimized)
         {
             RestoreSolidShell();
-            var clientOwnerRoot = GetClientOwnerRoot();
-            var popupSnapshot = _hostedWindows.Count > 1 ? CapturePopupWindowSnapshot() : null;
-            foreach (var handle in _hostedWindows.Keys)
-            {
-                if (clientOwnerRoot != IntPtr.Zero && NativeMethods.IsWindow(handle)
-                    && NativeMethods.GetWindow(handle, NativeMethods.GW_OWNER) != clientOwnerRoot)
-                {
-                    NativeMethods.SetWindowLongPtr(handle, NativeMethods.GWLP_HWNDPARENT, clientOwnerRoot);
-                }
-                ParkWindowOffScreen(handle, popupSnapshot);
-            }
+            ParkHostedWindows();
             return;
         }
 
@@ -476,6 +477,7 @@ public sealed class ExternalWindowHost : HwndHost
             && _currentHandle != IntPtr.Zero && NativeMethods.IsWindow(_currentHandle)
             && !IsClientHung(_currentHandle, "minimize-restore"))
         {
+            _lastClientClipKey = default;
             ResizeCurrentWindow();
             NativeMethods.ShowWindow(_currentHandle, NativeMethods.SW_SHOW);
             RestoreOwnedLoginDialog(_currentHandle, "minimize-restore");
@@ -486,17 +488,7 @@ public sealed class ExternalWindowHost : HwndHost
     public void HideAll()
     {
         RestoreSolidShell();
-        var clientOwnerRoot = GetClientOwnerRoot();
-        var popupSnapshot = _hostedWindows.Count > 1 ? CapturePopupWindowSnapshot() : null;
-        foreach (var handle in _hostedWindows.Keys)
-        {
-            if (clientOwnerRoot != IntPtr.Zero && NativeMethods.IsWindow(handle)
-                && NativeMethods.GetWindow(handle, NativeMethods.GW_OWNER) != clientOwnerRoot)
-            {
-                NativeMethods.SetWindowLongPtr(handle, NativeMethods.GWLP_HWNDPARENT, clientOwnerRoot);
-            }
-            ParkWindowOffScreen(handle, popupSnapshot);
-        }
+        ParkHostedWindows();
         _currentHandle = IntPtr.Zero;
     }
 
@@ -506,17 +498,7 @@ public sealed class ExternalWindowHost : HwndHost
         if (_modalDialogSuppressionCount != 1) return;
 
         RestoreSolidShell();
-        var clientOwnerRoot = GetClientOwnerRoot();
-        var popupSnapshot = _hostedWindows.Count > 1 ? CapturePopupWindowSnapshot() : null;
-        foreach (var handle in _hostedWindows.Keys)
-        {
-            if (clientOwnerRoot != IntPtr.Zero && NativeMethods.IsWindow(handle)
-                && NativeMethods.GetWindow(handle, NativeMethods.GW_OWNER) != clientOwnerRoot)
-            {
-                NativeMethods.SetWindowLongPtr(handle, NativeMethods.GWLP_HWNDPARENT, clientOwnerRoot);
-            }
-            ParkWindowOffScreen(handle, popupSnapshot);
-        }
+        ParkHostedWindows();
     }
 
     public void ResumeAfterModalDialog()
@@ -764,21 +746,29 @@ public sealed class ExternalWindowHost : HwndHost
             return;
         }
 
-        // Hole-punch shell prototype: keep MainWindow physically ABOVE the active
-        // client with a rectangular cutout over ClientArea so client DWM shadows
-        // are completely occluded by the outer shell.
-        NativeMethods.ApplySquareCornersForHolePunch(_currentHandle);
+        // Hole-punch shell: keep MainWindow physically ABOVE the active client with
+        // a rectangular cutout over ClientArea so client DWM shadows are occluded.
         ApplyHolePunchShell(_currentHandle);
         var insets = state.Insets;
+        var clipKey = (_currentHandle, hostRect.Width, hostRect.Height, insets);
+        var clipChanged = clipKey != _lastClientClipKey;
+        if (clipChanged)
+        {
+            NativeMethods.ApplySquareCornersForHolePunch(_currentHandle);
+        }
         var width = Math.Max(1, hostRect.Width + insets.Left + insets.Right);
         var height = Math.Max(1, hostRect.Height + insets.Top + insets.Bottom);
         var ownerRoot = GetOwnerRoot();
         var insertAfter = ownerRoot != IntPtr.Zero ? ownerRoot : NativeMethods.HWND_TOP;
+        var swpFlags = NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_SHOWWINDOW
+            | (clipChanged ? NativeMethods.SWP_FRAMECHANGED : 0u);
         NativeMethods.SetWindowPos(_currentHandle, insertAfter,
-            origin.X - insets.Left, origin.Y - insets.Top, width, height,
-            NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_FRAMECHANGED
-            | NativeMethods.SWP_SHOWWINDOW);
-        ApplyClipRegion(_currentHandle, hostRect.Width, hostRect.Height, insets, 0);
+            origin.X - insets.Left, origin.Y - insets.Top, width, height, swpFlags);
+        if (clipChanged)
+        {
+            ApplyClipRegion(_currentHandle, hostRect.Width, hostRect.Height, insets);
+            _lastClientClipKey = clipKey;
+        }
     }
 
     private bool IsHolePunchActiveFor(IntPtr handle)
@@ -832,6 +822,7 @@ public sealed class ExternalWindowHost : HwndHost
         }
         _holePunchOwnerTarget = IntPtr.Zero;
         _lastOwnerHoleKey = default;
+        _lastClientClipKey = default;
     }
 
     private void ApplyHolePunchShell(IntPtr clientHandle)
@@ -914,28 +905,18 @@ public sealed class ExternalWindowHost : HwndHost
 
     /// <summary>
     /// 裁剪窗口区域：裁掉超出容器客户区的不可见缩放边框与 DWM 阴影，避免溢出。
-    /// cornerRadius &gt; 0 时用圆角矩形（卡片式）；= 0 时退化为直角矩形（通铺式）。
     /// </summary>
     private static void ApplyClipRegion(
         IntPtr handle,
         int clientWidth,
         int clientHeight,
-        HostInsets insets,
-        int cornerRadius)
+        HostInsets insets)
     {
         var width = Math.Max(1, clientWidth + insets.Left + insets.Right);
         var height = Math.Max(1, clientHeight + insets.Top + insets.Bottom);
         var right = Math.Max(insets.Left + 1, width - insets.Right);
         var bottom = Math.Max(insets.Top + 1, height - insets.Bottom);
-        var region = cornerRadius > 0
-            ? NativeMethods.CreateRoundRectRgn(
-                insets.Left,
-                insets.Top,
-                right,
-                bottom,
-                Math.Min(cornerRadius * 2, Math.Max(2, right - insets.Left)),
-                Math.Min(cornerRadius * 2, Math.Max(2, bottom - insets.Top)))
-            : NativeMethods.CreateRectRgn(insets.Left, insets.Top, right, bottom);
+        var region = NativeMethods.CreateRectRgn(insets.Left, insets.Top, right, bottom);
         if (region == IntPtr.Zero || !NativeMethods.SetWindowRgn(handle, region, true))
         {
             if (region != IntPtr.Zero) NativeMethods.DeleteObject(region);
@@ -1073,7 +1054,7 @@ public sealed class ExternalWindowHost : HwndHost
             && Stopwatch.GetElapsedTime(lastAttempt) < TimeSpan.FromSeconds(2))
             return;
         _lastClipRepairTicks[handle] = Stopwatch.GetTimestamp();
-        ApplyClipRegion(handle, hostRect.Width, hostRect.Height, state.Insets, cornerRadius: 0);
+        ApplyClipRegion(handle, hostRect.Width, hostRect.Height, state.Insets);
 
         var afterKind = NativeMethods.GetWindowRgnBox(handle, out var afterRegion);
         NativeMethods.GetWindowThreadProcessId(handle, out var processId);
@@ -1210,6 +1191,7 @@ public sealed class ExternalWindowHost : HwndHost
         ++_ownerDpiChangeGeneration;
         _windowLockTimer.Stop();
         _locationTrailingTimer.Stop();
+        Volatile.Write(ref _trailingTimerQueued, 0);
         _trailingLocationRechecks.Clear();
         _lastLocationEventTicks.Clear();
         if (_dialogShowHook != IntPtr.Zero) { NativeMethods.UnhookWinEvent(_dialogShowHook); _dialogShowHook = IntPtr.Zero; }
@@ -1228,6 +1210,7 @@ public sealed class ExternalWindowHost : HwndHost
             // unrelated desktop show events before queuing UI work.
             if (objectId != NativeMethods.OBJID_WINDOW
                 || childId != NativeMethods.CHILDID_SELF
+                || _hiddenDialogs.Count == 0
                 || !_hiddenDialogs.Values.Any(record => record.Hwnd == window)) return;
             if (!Dispatcher.HasShutdownStarted && !Dispatcher.HasShutdownFinished)
                 _ = Dispatcher.BeginInvoke(DispatcherPriority.Send,
@@ -1255,13 +1238,16 @@ public sealed class ExternalWindowHost : HwndHost
             if (_lastLocationEventTicks.TryGetValue(window, out var last) && now - last < 200)
             {
                 _trailingLocationRechecks.TryAdd(window, 0);
-                if (!Dispatcher.HasShutdownStarted && !Dispatcher.HasShutdownFinished)
+                if (Interlocked.Exchange(ref _trailingTimerQueued, 1) == 0
+                    && !Dispatcher.HasShutdownStarted && !Dispatcher.HasShutdownFinished)
+                {
                     _ = Dispatcher.BeginInvoke(DispatcherPriority.Background,
                         new Action(() =>
                         {
                             if (!_locationTrailingTimer.IsEnabled)
                                 _locationTrailingTimer.Start();
                         }));
+                }
                 return;
             }
             _lastLocationEventTicks[window] = now;
@@ -1484,7 +1470,9 @@ public sealed class ExternalWindowHost : HwndHost
         try
         {
             var showStarted = Stopwatch.GetTimestamp();
-            var wasVisible = NativeMethods.ShowWindow(record.Hwnd, NativeMethods.SW_SHOW);
+            var wasVisible = IsClientHung(record.Hwnd, "dialog-restore")
+                ? NativeMethods.ShowWindowAsync(record.Hwnd, NativeMethods.SW_SHOW)
+                : NativeMethods.ShowWindow(record.Hwnd, NativeMethods.SW_SHOW);
             LogSlowNativeCall("dialog-restore-show", showStarted, record.Pid);
             PopupTrace(() => $"wechat-popup-show-result hwnd={record.Hwnd} owner={owner} reason={reason} previousVisible={wasVisible} nowVisible={NativeMethods.IsWindowVisible(record.Hwnd)}", record.Pid);
             LogLoginDialog("show-restore", record);
@@ -1521,7 +1509,9 @@ public sealed class ExternalWindowHost : HwndHost
     private static void HideWithTrace(IntPtr hwnd, string cause, int pid)
     {
         var hideStarted = Stopwatch.GetTimestamp();
-        var previousVisible = NativeMethods.ShowWindow(hwnd, NativeMethods.SW_HIDE);
+        var previousVisible = NativeMethods.IsHungAppWindow(hwnd)
+            ? NativeMethods.ShowWindowAsync(hwnd, NativeMethods.SW_HIDE)
+            : NativeMethods.ShowWindow(hwnd, NativeMethods.SW_HIDE);
         LogSlowNativeCall("dialog-hide", hideStarted, pid);
         PopupTrace(() => $"wechat-popup-hide-result hwnd={hwnd} reason={cause} previousVisible={previousVisible} nowVisible={NativeMethods.IsWindowVisible(hwnd)}", pid);
     }

@@ -157,17 +157,36 @@ public partial class MainWindow
             return;
         }
 
-        var relevant = Entries.Any(entry => entry.Handle == changedHandle);
-        if (!relevant && !destroyed)
+        if (Entries.Any(entry => entry.Handle == changedHandle))
         {
-            NativeMethods.GetWindowThreadProcessId(changedHandle, out var rawProcessId);
-            var processId = unchecked((int)rawProcessId);
-            relevant = processId > 0
-                && ClientWindowDiscovery.IsPotentialClientProcess(processId);
+            ScheduleClientWindowReconcile();
+            return;
         }
 
-        if (!relevant
-            || Interlocked.CompareExchange(ref _shellWindowReconcilePending, 1, 0) != 0)
+        if (destroyed)
+        {
+            return;
+        }
+
+        NativeMethods.GetWindowThreadProcessId(changedHandle, out var rawProcessId);
+        var processId = unchecked((int)rawProcessId);
+        if (processId <= 0 || Volatile.Read(ref _shellWindowReconcilePending) != 0)
+        {
+            return;
+        }
+
+        // Offload OpenProcess/image-name inspection off the UI thread WndProc.
+        _ = Task.Run(() =>
+        {
+            if (_isClosing) return;
+            if (!ClientWindowDiscovery.IsPotentialClientProcess(processId)) return;
+            ScheduleClientWindowReconcile();
+        });
+    }
+
+    private void ScheduleClientWindowReconcile()
+    {
+        if (_isClosing || Interlocked.CompareExchange(ref _shellWindowReconcilePending, 1, 0) != 0)
         {
             return;
         }
@@ -635,7 +654,7 @@ public partial class MainWindow
             {
                 toast.AddArgument("account", entry.IdentityKey ?? "");
             }
-            if (TryGetProcessStartUtcTicks(entry.ProcessId) is { } processStart)
+            if ((entry.ProcessStartUtcTicks ?? TryGetProcessStartUtcTicks(entry.ProcessId)) is { } processStart)
                 toast.AddArgument("start", processStart.ToString(System.Globalization.CultureInfo.InvariantCulture));
 
             var avatar = entry.AvatarPath;

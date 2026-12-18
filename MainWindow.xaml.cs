@@ -87,7 +87,11 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             _titlebarSmallIcon?.Dispose();
         };
         DataContext = this;
-        Entries.CollectionChanged += (_, _) => SyncWeChatActivityHooks();
+        Entries.CollectionChanged += (_, e) =>
+        {
+            if (e.Action != System.Collections.Specialized.NotifyCollectionChangedAction.Move)
+                SyncWeChatActivityHooks();
+        };
         var commandLineArguments = Environment.GetCommandLineArgs();
         _isClientSelfTestMode = commandLineArguments
             .Any(argument => argument.Equals("--client-selftest", StringComparison.OrdinalIgnoreCase));
@@ -356,7 +360,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         if (IsSidebarCollapsed == collapsed) return;
         IsSidebarCollapsed = collapsed;
         SidebarWeChatVersionFooter.Visibility = collapsed ? Visibility.Collapsed : Visibility.Visible;
-        SidebarColumn.Width = new GridLength(collapsed ? 64 : 280);
+        SidebarColumn.Width = new GridLength(collapsed ? 64 : 230);
         // Expanded avatar center: 42 DIP. Collapsed rail center: 32 DIP.
         // Keep the 30-DIP logo centered on the visible avatar column.
         BrandHeaderPanel.Margin = new Thickness(collapsed ? 17 : 27, 0, 0, 0);
@@ -438,12 +442,23 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         }));
     }
 
+    private static readonly Geometry MaximizeGlyphGeometry = CreateFrozenGeometry(
+        "M 2.5,1 H 9.5 Q 11,1 11,2.5 V 9.5 Q 11,11 9.5,11 H 2.5 Q 1,11 1,9.5 V 2.5 Q 1,1 2.5,1 Z");
+    private static readonly Geometry RestoreGlyphGeometry = CreateFrozenGeometry(
+        "M 3,3 V 2.5 Q 3,1 4.5,1 H 9.5 Q 11,1 11,2.5 V 7.5 Q 11,9 9.5,9 H 9 M 2.5,3 H 7.5 Q 9,3 9,4.5 V 9.5 Q 9,11 7.5,11 H 2.5 Q 1,11 1,9.5 V 4.5 Q 1,3 2.5,3 Z");
+
+    private static Geometry CreateFrozenGeometry(string data)
+    {
+        var geometry = Geometry.Parse(data);
+        geometry.Freeze();
+        return geometry;
+    }
+
     private void UpdateMaximizeGlyph()
     {
-        MaximizeGlyph.Data = Geometry.Parse(
-            WindowState == WindowState.Maximized
-                ? "M 3,3 V 2.5 Q 3,1 4.5,1 H 9.5 Q 11,1 11,2.5 V 7.5 Q 11,9 9.5,9 H 9 M 2.5,3 H 7.5 Q 9,3 9,4.5 V 9.5 Q 9,11 7.5,11 H 2.5 Q 1,11 1,9.5 V 4.5 Q 1,3 2.5,3 Z"
-                : "M 2.5,1 H 9.5 Q 11,1 11,2.5 V 9.5 Q 11,11 9.5,11 H 2.5 Q 1,11 1,9.5 V 2.5 Q 1,1 2.5,1 Z");
+        MaximizeGlyph.Data = WindowState == WindowState.Maximized
+            ? RestoreGlyphGeometry
+            : MaximizeGlyphGeometry;
     }
 
     private async void Window_Loaded(object sender, RoutedEventArgs e) =>
@@ -736,37 +751,10 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     }
 
     private static long? TryGetProcessStartUtcTicks(int processId)
-    {
-        if (processId <= 0) return null;
-        try
-        {
-            using var process = Process.GetProcessById(processId);
-            return process.HasExited ? null : process.StartTime.ToUniversalTime().Ticks;
-        }
-        catch
-        {
-            // Some processes deny access to their start time; keep legacy discovery working.
-            return null;
-        }
-    }
+        => NativeMethods.TryGetProcessStartUtcTicksFast(processId);
 
     private static bool IsClientProcessAlive(int processId)
-    {
-        if (processId <= 0)
-        {
-            return false;
-        }
-
-        try
-        {
-            using var process = Process.GetProcessById(processId);
-            return !process.HasExited;
-        }
-        catch
-        {
-            return false;
-        }
-    }
+        => NativeMethods.TryGetProcessStartUtcTicksFast(processId).HasValue;
 
     private static bool IsVerifiedClientWindow(ClientWindowEntry entry)
         => WindowBelongsToProcess(entry.Handle, entry.ProcessId)
@@ -2240,11 +2228,29 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
     private void UpdateWindowCount()
     {
-        var online = Entries.Count(IsVerifiedClientWindow);
-        var attached = Entries.Count(entry => entry.IsAttached
-            && entry.Status != "接入异常" && IsVerifiedClientWindow(entry));
+        var online = 0;
+        var attached = 0;
+        string? verifiedWeChatVersion = null;
+        string? fallbackWeChatVersion = null;
+        foreach (var entry in Entries)
+        {
+            var verified = IsVerifiedClientWindow(entry);
+            if (verified)
+            {
+                online++;
+                if (entry.IsAttached && entry.Status != "接入异常")
+                {
+                    attached++;
+                }
+            }
+            if (entry.Kind == ClientKind.WeChat && !string.IsNullOrWhiteSpace(entry.ClientVersion))
+            {
+                if (verified) verifiedWeChatVersion ??= entry.ClientVersion;
+                else fallbackWeChatVersion ??= entry.ClientVersion;
+            }
+        }
         WindowCountText.Text = $"发现 {online} 个窗口 • 已接入 {attached} 个";
-        UpdateSidebarWeChatVersion();
+        ApplySidebarWeChatVersion(verifiedWeChatVersion ?? fallbackWeChatVersion);
     }
 
     private void UpdateSidebarWeChatVersion()
@@ -2255,6 +2261,11 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             .OrderByDescending(entry => IsVerifiedClientWindow(entry))
             .Select(entry => entry.ClientVersion)
             .FirstOrDefault();
+        ApplySidebarWeChatVersion(version);
+    }
+
+    private void ApplySidebarWeChatVersion(string? version)
+    {
         if (string.IsNullOrWhiteSpace(version))
         {
             SidebarWeChatVersionText.Text = "本机微信版本：未检测到";
@@ -2316,6 +2327,8 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             _queuedImmediateBadgeScans.Remove(entry);
             _pendingBadgeRechecks.Remove(entry);
             _badgeStableState.Remove(entry);
+            _lastClientActivityScan.Remove(entry);
+            _activityRetryGeneration.Remove(entry);
         }
 
         if (_settings.AccountNamesByIdentity.TryGetValue(account.Key, out var savedName)
@@ -2734,47 +2747,6 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         }
     }
 
-    private bool ForceRefreshWeChatProfile(ClientWindowEntry entry)
-    {
-        if (entry.Kind != ClientKind.WeChat || _isPreviewMode
-            || entry.SessionState != ClientSessionState.Main
-            || !WindowBelongsToProcess(entry.Handle, entry.ProcessId))
-            return false;
-
-        // Invalidate only this live account's identity resolution. Do not log out,
-        // detach its HWND, clear unread badges, or erase its historical profile cache.
-        // Generation/token guards prevent an old asynchronous read from writing
-        // its result after this manual refresh starts.
-        var pid = entry.ProcessId;
-        DiagnosticLogService.ClearRmSnapshot(pid);
-        entry.AccountGeneration++;
-        _resolvedWeChatAccounts.Remove(pid);
-        _resolvedAccountProcessStarts.Remove(pid);
-        _accountResolutionLoads.Remove(pid);
-        _accountResolutionRetryAfter.Remove(pid);
-        _accountResolutionFailures.Remove(pid);
-        ClientMetadataService.InvalidateLoginAccountCache();
-
-        entry.IdentityKey = null;
-        entry.AccountId = null;
-        entry.AvatarPath = null;
-        entry.HasCustomName = false;
-        entry.ProfileState = AccountProfileState.Pending;
-        entry.ProfileDiagnosticCode = null;
-        entry.ProfileDiagnosticDetail = "手动同步已启动，正在验证当前微信进程的账号资料。";
-        entry.DisplayName = "微信 · 资料同步中";
-        if (ReferenceEquals(entry, SelectedEntry))
-        {
-            CurrentTitleText.Text = entry.DisplayName;
-            RefreshSelectedProfileStatus(entry);
-        }
-
-        DiagnosticLogService.WriteActivityEvent("wechat-profile-manual-resync-requested", pid);
-        var preferred = ClientMetadataService.RankWeChatAccountsForProcess(pid).FirstOrDefault();
-        QueueWeChatAccountResolution(entry, preferred);
-        return true;
-    }
-
     private void RenameEntry_Click(object sender, RoutedEventArgs e)
     {
         if (sender is MenuItem { DataContext: ClientWindowEntry entry })
@@ -2785,8 +2757,9 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
     private void RenameAccount(ClientWindowEntry entry)
     {
-        var dialog = new RenameAccountDialog(entry.DisplayName) { Owner = this };
-        if (dialog.ShowDialog() != true)
+        var dialog = new RenameAccountDialog(entry.DisplayName);
+        ShowHostedModalDialog(dialog);
+        if (dialog.DialogResult != true)
         {
             return;
         }
