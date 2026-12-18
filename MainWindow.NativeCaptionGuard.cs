@@ -46,6 +46,8 @@ public partial class MainWindow
     private static extern bool UnhookWindowsHookEx(IntPtr handle);
     [DllImport("user32.dll")]
     private static extern IntPtr CallNextHookEx(IntPtr handle, int code, IntPtr message, IntPtr data);
+    [DllImport("user32.dll")]
+    private static extern uint GetDoubleClickTime();
 
     private readonly DispatcherTimer _captionGuardRefreshTimer = new()
     {
@@ -53,6 +55,11 @@ public partial class MainWindow
     };
     private MouseHookCallback? _captionHookCallback;
     private IntPtr _captionMouseHook;
+    private int _captionStripLeft;
+    private long _lastCaptionStripDownTicks;
+    private int _lastCaptionStripDownX;
+    private int _lastCaptionStripDownY;
+    private bool _swallowNextCaptionStripUp;
     private IntPtr _guardedClient;
     private IntPtr _guardedOwner;
     private IntPtr _managerRootHwnd;
@@ -255,12 +262,14 @@ public partial class MainWindow
 
         // The host is a WPF HwndHost while the client is a separate top-level HWND.
         // PointToScreen transforms DIP coordinates to physical screen pixels.
+        var topLeft = WindowHost.PointToScreen(new Point(0, 0));
         var topRight = WindowHost.PointToScreen(
             new Point(WindowHost.ActualWidth, 0));
         var left = WindowHost.PointToScreen(
             new Point(WindowHost.ActualWidth - 144, 0));
         var bottom = WindowHost.PointToScreen(
             new Point(WindowHost.ActualWidth, 38));
+        _captionStripLeft = (int)Math.Floor(topLeft.X);
         _guardLeft = (int)Math.Floor(left.X);
         _guardTop = (int)Math.Floor(topRight.Y);
         _guardRight = (int)Math.Ceiling(topRight.X);
@@ -348,8 +357,12 @@ public partial class MainWindow
                     or WmXButtonDown or WmXButtonUp))
             {
                 var point = Marshal.PtrToStructure<MouseHookData>(data).Point;
-                if (point.X >= _guardLeft && point.X < _guardRight
-                    && point.Y >= _guardTop && point.Y < _guardBottom)
+                var inCaptionButtons = point.X >= _guardLeft && point.X < _guardRight
+                    && point.Y >= _guardTop && point.Y < _guardBottom;
+                var inCaptionDragStrip = !inCaptionButtons
+                    && point.X >= _captionStripLeft && point.X < _guardLeft
+                    && point.Y >= _guardTop && point.Y < _guardBottom;
+                if (inCaptionButtons || (inCaptionDragStrip && command is (WmLButtonDown or WmLButtonUp or WmLButtonDblClk)))
                 {
                     var foreground = NativeMethods.GetForegroundWindow();
                     var anchorHandle = _taskbarAnchorHandle;
@@ -363,8 +376,41 @@ public partial class MainWindow
                             : NativeMethods.GetAncestor(hit, NativeMethods.GA_ROOT);
                         if (hitRoot == _guardedClient || hitRoot == _guardedOwner)
                         {
-                            if (ReconnectDiagnostics.Active) QueueNativeHookDiagnostic(() => $"BLOCK caption mouse=0x{command:X} foreground=0x{foreground.ToInt64():X}");
-                            return new IntPtr(1);
+                            if (inCaptionButtons)
+                            {
+                                if (ReconnectDiagnostics.Active) QueueNativeHookDiagnostic(() => $"BLOCK caption mouse=0x{command:X} foreground=0x{foreground.ToInt64():X}");
+                                return new IntPtr(1);
+                            }
+
+                            // Full-width top caption strip: allow single click, but swallow double-click
+                            // so WeChat 4.x's custom Qt titlebar cannot maximize out of JNest to (0,0).
+                            if (command == WmLButtonDblClk)
+                            {
+                                return new IntPtr(1);
+                            }
+                            if (command == WmLButtonDown)
+                            {
+                                var now = Environment.TickCount64;
+                                var dblMs = Math.Clamp((long)GetDoubleClickTime(), 250L, 700L);
+                                var isDoubleClick = _lastCaptionStripDownTicks > 0
+                                    && now - _lastCaptionStripDownTicks <= dblMs
+                                    && Math.Abs(point.X - _lastCaptionStripDownX) <= 16
+                                    && Math.Abs(point.Y - _lastCaptionStripDownY) <= 16;
+                                _lastCaptionStripDownTicks = now;
+                                _lastCaptionStripDownX = point.X;
+                                _lastCaptionStripDownY = point.Y;
+                                if (isDoubleClick)
+                                {
+                                    _swallowNextCaptionStripUp = true;
+                                    if (ReconnectDiagnostics.Active) QueueNativeHookDiagnostic(() => $"BLOCK caption-strip-dblclk point={point.X},{point.Y}");
+                                    return new IntPtr(1);
+                                }
+                            }
+                            else if (command == WmLButtonUp && _swallowNextCaptionStripUp)
+                            {
+                                _swallowNextCaptionStripUp = false;
+                                return new IntPtr(1);
+                            }
                         }
                     }
                 }

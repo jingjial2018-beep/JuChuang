@@ -53,12 +53,24 @@ public partial class MainWindow
             if (_taskbarAnchorHandle == IntPtr.Zero) return;
             EnsureTaskbarButtonStyle(_taskbarAnchorHandle);
             ApplyJNestTaskbarIconTo(_taskbarAnchorHandle);
-            var preference = NativeMethods.DWMWCP_ROUND;
+            // Keep the anchor visually invisible (alpha=1/255) and disable its standalone
+            // DWM minimize/restore transition so the empty anchor surface never flashes
+            // in the top-left corner or animates out of sync with MainWindow + Client.
+            var disableTransitions = 1;
             NativeMethods.DwmSetWindowAttribute(
                 _taskbarAnchorHandle,
-                NativeMethods.DWMWA_WINDOW_CORNER_PREFERENCE,
-                ref preference,
+                NativeMethods.DWMWA_TRANSITIONS_FORCEDISABLED,
+                ref disableTransitions,
                 sizeof(int));
+            var anchorEx = NativeMethods.GetWindowLongPtr(_taskbarAnchorHandle, NativeMethods.GWL_EXSTYLE).ToInt64();
+            if ((anchorEx & NativeMethods.WS_EX_LAYERED) == 0)
+            {
+                NativeMethods.SetWindowLongPtr(
+                    _taskbarAnchorHandle,
+                    NativeMethods.GWL_EXSTYLE,
+                    new IntPtr(anchorEx | NativeMethods.WS_EX_LAYERED));
+            }
+            NativeMethods.SetLayeredWindowAttributes(_taskbarAnchorHandle, 0, 1, NativeMethods.LWA_ALPHA);
         };
 
         anchor.StateChanged += (_, _) => HandleTaskbarAnchorStateChanged();
@@ -129,16 +141,30 @@ public partial class MainWindow
         if (isMinimized == _isAnchorMinimized) return;
         _isAnchorMinimized = isMinimized;
 
+        var shellHandle = new WindowInteropHelper(this).Handle;
         if (isMinimized)
         {
             _clockTimer.Stop();
             WindowHost.HandleOwnerWindowStateChanged(true);
-            Hide();
+            // Hide via Win32 SW_HIDE rather than WPF Hide() so the WPF visual tree
+            // and DWM surface stay warm and restore instantaneously without a 1-2 frame
+            // bare-WeChat / blank-top-left flash.
+            if (shellHandle != IntPtr.Zero)
+                NativeMethods.ShowWindow(shellHandle, NativeMethods.SW_HIDE);
+            else
+                Hide();
             RefreshViewedBadgeEntry();
             return;
         }
 
-        Show();
+        if (!IsVisible) Show();
+        if (shellHandle != IntPtr.Zero)
+        {
+            NativeMethods.ShowWindow(shellHandle, NativeMethods.SW_SHOWNOACTIVATE);
+            NativeMethods.SetWindowPos(shellHandle, NativeMethods.HWND_TOP, 0, 0, 0, 0,
+                NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE
+                | NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_SHOWWINDOW);
+        }
         SyncTaskbarAnchorBounds();
         WindowHost.HandleOwnerWindowStateChanged(false);
         UpdateLocalClock();

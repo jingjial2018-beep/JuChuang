@@ -251,6 +251,14 @@ public partial class MainWindow
         Show();
         if (WindowState == WindowState.Minimized)
             WindowState = WindowState.Normal;
+        var shellHandle = new System.Windows.Interop.WindowInteropHelper(this).Handle;
+        if (shellHandle != IntPtr.Zero)
+        {
+            NativeMethods.ShowWindow(shellHandle, NativeMethods.SW_SHOWNOACTIVATE);
+            NativeMethods.SetWindowPos(shellHandle, NativeMethods.HWND_TOP, 0, 0, 0, 0,
+                NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE
+                | NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_SHOWWINDOW);
+        }
         SyncTaskbarAnchorBounds();
         WindowHost.HandleOwnerWindowStateChanged(false);
         UpdateLocalClock();

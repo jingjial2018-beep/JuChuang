@@ -37,6 +37,8 @@ internal static class NativeMethods
     internal const long WS_EX_APPWINDOW = 0x00040000L;
     internal const long WS_EX_TOOLWINDOW = 0x00000080L;
     internal const long WS_EX_TOPMOST = 0x00000008L;
+    internal const long WS_EX_LAYERED = 0x00080000L;
+    internal const uint LWA_ALPHA = 0x00000002;
 
     internal const int SW_HIDE = 0;
     internal const int SW_SHOWNOACTIVATE = 4;
@@ -290,6 +292,10 @@ internal static class NativeMethods
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     internal static extern bool ShowWindowAsync(IntPtr hWnd, int nCmdShow);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool SetLayeredWindowAttributes(IntPtr hwnd, uint crKey, byte bAlpha, uint dwFlags);
 
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
