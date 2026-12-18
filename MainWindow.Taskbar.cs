@@ -17,6 +17,9 @@ public partial class MainWindow
     private IntPtr _taskbarAnchorHandle;
     private bool _anchorClosingByHost;
     private bool _isAnchorMinimized;
+    private bool _hasSavedShellPos;
+    private int _savedShellLeft;
+    private int _savedShellTop;
 
     private bool IsManagerMinimizedOrHidden
         => _isAnchorMinimized || WindowState == WindowState.Minimized || !IsVisible;
@@ -35,11 +38,12 @@ public partial class MainWindow
             Title = "JNest",
             Icon = Icon,
             WindowStyle = WindowStyle.None,
+            AllowsTransparency = true,
+            Background = Brushes.Transparent,
             ResizeMode = ResizeMode.CanMinimize,
             ShowInTaskbar = true,
             ShowActivated = false,
             WindowStartupLocation = WindowStartupLocation.Manual,
-            Background = TryFindResource("UnifiedWorkspaceBrush") as Brush ?? Brushes.WhiteSmoke,
             Left = Left,
             Top = Top,
             Width = ActualWidth > 0 ? ActualWidth : Width,
@@ -53,24 +57,14 @@ public partial class MainWindow
             if (_taskbarAnchorHandle == IntPtr.Zero) return;
             EnsureTaskbarButtonStyle(_taskbarAnchorHandle);
             ApplyJNestTaskbarIconTo(_taskbarAnchorHandle);
-            // Keep the anchor visually invisible (alpha=1/255) and disable its standalone
-            // DWM minimize/restore transition so the empty anchor surface never flashes
-            // in the top-left corner or animates out of sync with MainWindow + Client.
+            // Disable the anchor's standalone DWM minimize/restore transition so the
+            // invisible taskbar anchor never animates separately from MainWindow + Client.
             var disableTransitions = 1;
             NativeMethods.DwmSetWindowAttribute(
                 _taskbarAnchorHandle,
                 NativeMethods.DWMWA_TRANSITIONS_FORCEDISABLED,
                 ref disableTransitions,
                 sizeof(int));
-            var anchorEx = NativeMethods.GetWindowLongPtr(_taskbarAnchorHandle, NativeMethods.GWL_EXSTYLE).ToInt64();
-            if ((anchorEx & NativeMethods.WS_EX_LAYERED) == 0)
-            {
-                NativeMethods.SetWindowLongPtr(
-                    _taskbarAnchorHandle,
-                    NativeMethods.GWL_EXSTYLE,
-                    new IntPtr(anchorEx | NativeMethods.WS_EX_LAYERED));
-            }
-            NativeMethods.SetLayeredWindowAttributes(_taskbarAnchorHandle, 0, 1, NativeMethods.LWA_ALPHA);
         };
 
         anchor.StateChanged += (_, _) => HandleTaskbarAnchorStateChanged();
@@ -146,13 +140,21 @@ public partial class MainWindow
         {
             _clockTimer.Stop();
             WindowHost.HandleOwnerWindowStateChanged(true);
-            // Hide via Win32 SW_HIDE rather than WPF Hide() so the WPF visual tree
-            // and DWM surface stay warm and restore instantaneously without a 1-2 frame
-            // bare-WeChat / blank-top-left flash.
-            if (shellHandle != IntPtr.Zero)
-                NativeMethods.ShowWindow(shellHandle, NativeMethods.SW_HIDE);
+            // Park MainWindow off-screen instead of SW_HIDE/Hide() so WPF/DWM keeps
+            // MainWindow's GPU surface warm: zero black flash and zero 1-frame lag on restore.
+            if (shellHandle != IntPtr.Zero && NativeMethods.GetWindowRect(shellHandle, out var rect)
+                && rect.Left > -20000 && rect.Top > -20000)
+            {
+                _savedShellLeft = rect.Left;
+                _savedShellTop = rect.Top;
+                _hasSavedShellPos = true;
+                NativeMethods.SetWindowPos(shellHandle, IntPtr.Zero, -32000, -32000, 0, 0,
+                    NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_NOZORDER);
+            }
             else
+            {
                 Hide();
+            }
             RefreshViewedBadgeEntry();
             return;
         }
@@ -160,10 +162,19 @@ public partial class MainWindow
         if (!IsVisible) Show();
         if (shellHandle != IntPtr.Zero)
         {
-            NativeMethods.ShowWindow(shellHandle, NativeMethods.SW_SHOWNOACTIVATE);
-            NativeMethods.SetWindowPos(shellHandle, NativeMethods.HWND_TOP, 0, 0, 0, 0,
-                NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE
-                | NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_SHOWWINDOW);
+            if (_hasSavedShellPos)
+            {
+                NativeMethods.SetWindowPos(shellHandle, NativeMethods.HWND_TOP,
+                    _savedShellLeft, _savedShellTop, 0, 0,
+                    NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_SHOWWINDOW);
+                _hasSavedShellPos = false;
+            }
+            else
+            {
+                NativeMethods.SetWindowPos(shellHandle, NativeMethods.HWND_TOP, 0, 0, 0, 0,
+                    NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE
+                    | NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_SHOWWINDOW);
+            }
         }
         SyncTaskbarAnchorBounds();
         WindowHost.HandleOwnerWindowStateChanged(false);
