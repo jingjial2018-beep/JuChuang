@@ -360,7 +360,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         if (IsSidebarCollapsed == collapsed) return;
         IsSidebarCollapsed = collapsed;
         SidebarWeChatVersionFooter.Visibility = collapsed ? Visibility.Collapsed : Visibility.Visible;
-        SidebarColumn.Width = new GridLength(collapsed ? 64 : 280);
+        SidebarColumn.Width = new GridLength(collapsed ? 64 : 230);
         // Expanded avatar center: 42 DIP. Collapsed rail center: 32 DIP.
         // Keep the 30-DIP logo centered on the visible avatar column.
         BrandHeaderPanel.Margin = new Thickness(collapsed ? 17 : 27, 0, 0, 0);
