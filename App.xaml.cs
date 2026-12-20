@@ -178,7 +178,10 @@ public partial class App : Application
         try
         {
             ToastNotificationManagerCompat.OnActivated += args =>
-                Dispatcher.BeginInvoke(new Action(() => DispatchActivation(args.Argument)));
+            {
+                if (!Dispatcher.HasShutdownStarted && !Dispatcher.HasShutdownFinished)
+                    Dispatcher.BeginInvoke(new Action(() => DispatchActivation(args.Argument)));
+            };
         }
         catch (Exception exception)
         {
@@ -209,8 +212,7 @@ public partial class App : Application
     protected override void OnExit(ExitEventArgs e)
     {
         try { ReleaseHostedWindows(); } catch { }
-        _activationCancellation.Cancel();
-        _activationCancellation.Dispose();
+        try { _activationCancellation.Cancel(); } catch { }
         JuChuang.Services.WeChatProfileService.CleanupCurrentProcessArtifacts();
         if (_ownsMutex) { try { _instanceMutex?.ReleaseMutex(); } catch (ApplicationException) { } }
         _instanceMutex?.Dispose();

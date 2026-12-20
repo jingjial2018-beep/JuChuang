@@ -33,18 +33,25 @@ internal sealed class BadgeCaptureGate
     private readonly object _sync = new();
     private readonly HashSet<(IntPtr Handle, int ProcessId)> _inFlight = [];
     private readonly Dictionary<(IntPtr Handle, int ProcessId), DateTime> _retryAfterUtc = [];
+    private readonly List<(IntPtr Handle, int ProcessId)> _expiredScratch = [];
 
     internal BadgeCaptureStartResult TryBegin(IntPtr handle, int processId, DateTime nowUtc)
     {
         var key = (handle, processId);
         lock (_sync)
         {
-            foreach (var expired in _retryAfterUtc
-                         .Where(item => item.Value <= nowUtc)
-                         .Select(item => item.Key)
-                         .ToArray())
+            if (_retryAfterUtc.Count > 0)
             {
-                _retryAfterUtc.Remove(expired);
+                _expiredScratch.Clear();
+                foreach (var item in _retryAfterUtc)
+                {
+                    if (item.Value <= nowUtc) _expiredScratch.Add(item.Key);
+                }
+                for (var i = 0; i < _expiredScratch.Count; i++)
+                {
+                    _retryAfterUtc.Remove(_expiredScratch[i]);
+                }
+                _expiredScratch.Clear();
             }
 
             if (_inFlight.Contains(key))

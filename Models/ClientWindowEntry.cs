@@ -255,13 +255,13 @@ public sealed class ClientWindowEntry : INotifyPropertyChanged
             if (Kind != ClientKind.WeChat || Status != "已接入")
                 return Status;
             if (SessionState == ClientSessionState.Login)
-                return "已接入 · 等待登录";
+                return "等待登录";
             // Unknown/transitioning window roles must not be guessed as logged in.
             if (SessionState != ClientSessionState.Main
                 || ProfileState == AccountProfileState.NotApplicable
                 || string.IsNullOrWhiteSpace(ProfileStatusText))
                 return Status;
-            return $"{Status} · {ProfileStatusText}";
+            return ProfileStatusText;
         }
     }
 

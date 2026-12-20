@@ -33,9 +33,42 @@ public sealed class WeChatProfileCacheService
 
     private static string IndexPath => Path.Combine(CacheRoot, "profiles.json");
 
+    private static readonly JsonSerializerOptions SerializerOptions = new() { WriteIndented = true };
+    private readonly Dictionary<string, (long LastWriteUtcTicks, long Length, bool Valid)> _avatarValidationCache =
+        new(StringComparer.OrdinalIgnoreCase);
+
     public WeChatProfileCacheService()
     {
         LoadIndex();
+    }
+
+    private bool IsUsableImageCached(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return false;
+        try
+        {
+            var info = new FileInfo(path);
+            if (!info.Exists || info.Length <= 0)
+            {
+                _avatarValidationCache.Remove(path);
+                return false;
+            }
+
+            if (_avatarValidationCache.TryGetValue(path, out var cached)
+                && cached.LastWriteUtcTicks == info.LastWriteTimeUtc.Ticks
+                && cached.Length == info.Length)
+            {
+                return cached.Valid;
+            }
+
+            var valid = IsUsableImage(path);
+            _avatarValidationCache[path] = (info.LastWriteTimeUtc.Ticks, info.Length, valid);
+            return valid;
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     public bool TryGet(
@@ -58,7 +91,7 @@ public sealed class WeChatProfileCacheService
                 return false;
             }
 
-            var avatarPath = IsUsableImage(cached.AvatarPath)
+            var avatarPath = IsUsableImageCached(cached.AvatarPath)
                 ? cached.AvatarPath
                 : null;
             var nickname = string.IsNullOrWhiteSpace(cached.Nickname)
@@ -100,7 +133,7 @@ public sealed class WeChatProfileCacheService
             var avatarPath = CopyAvatarToCache(identityKey, liveProfile.AvatarPath);
             if (avatarPath is null
                 && sameAccount
-                && IsUsableImage(existing!.AvatarPath))
+                && IsUsableImageCached(existing!.AvatarPath))
             {
                 avatarPath = existing.AvatarPath;
             }
@@ -162,21 +195,30 @@ public sealed class WeChatProfileCacheService
 
     private void SaveIndex()
     {
+        string? tempPath = null;
         try
         {
             Directory.CreateDirectory(CacheRoot);
-            var tempPath = IndexPath + ".tmp";
+            tempPath = $"{IndexPath}.{Environment.ProcessId}.{Guid.NewGuid():N}.tmp";
             var json = JsonSerializer.Serialize(
                 _profiles.Values
                     .OrderBy(profile => profile.IdentityKey, StringComparer.OrdinalIgnoreCase)
                     .ToArray(),
-                new JsonSerializerOptions { WriteIndented = true });
+                SerializerOptions);
             File.WriteAllText(tempPath, json, Encoding.UTF8);
             File.Move(tempPath, IndexPath, overwrite: true);
+            tempPath = null;
         }
         catch
         {
             // 缓存写入失败时继续使用当前内存资料。
+        }
+        finally
+        {
+            if (tempPath is not null)
+            {
+                try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { }
+            }
         }
     }
 

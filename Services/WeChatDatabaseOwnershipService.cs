@@ -1,6 +1,4 @@
-using System.Diagnostics;
 using System.Runtime.InteropServices;
-using System.Text;
 
 namespace JuChuang.Services;
 
@@ -20,7 +18,6 @@ internal static class WeChatDatabaseOwnershipService
         var unowned = 0;
         var otherOwned = 0;
         var missing = 0;
-        var probeErrors = 0;
         var samePid = 0;
         var startMismatch = 0;
         var otherPid = 0;
@@ -38,7 +35,7 @@ internal static class WeChatDatabaseOwnershipService
             if (status == OwnerEvidence.OwnedByTarget) owners.Add(id);
             else if (status == OwnerEvidence.OwnedByOther) otherOwned++;
             else if (status == OwnerEvidence.Unowned) unowned++;
-            else { indeterminate++; probeErrors++; }
+            else indeterminate++;
         }
         return Decide(owners, otherOwned, unowned, indeterminate, missing,
             samePid, startMismatch, otherPid, maxDeltaMs);

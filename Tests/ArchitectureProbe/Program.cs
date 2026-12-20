@@ -410,28 +410,28 @@ Run("WeChat profile status respects window role and keeps account identity on re
     entry.Handle = new IntPtr(0x2222);
 
     entry.SessionState = ClientSessionState.Login;
-    Assert(entry.StatusSummary == "已接入 · 等待登录",
+    Assert(entry.StatusSummary == "等待登录",
         "QR login window must display waiting for login instead of local profile status");
 
     entry.ProfileState = AccountProfileState.WaitingForLocalData;
-    Assert(entry.StatusSummary == "已接入 · 等待登录",
+    Assert(entry.StatusSummary == "等待登录",
         "profile reading failures must not mask the login window state");
 
     entry.SessionState = ClientSessionState.Main;
     entry.ProfileState = AccountProfileState.Pending;
-    Assert(entry.StatusSummary == "已接入 · 资料读取中",
+    Assert(entry.StatusSummary == "资料读取中",
         "logged-in main window should show profile reading progress");
 
     entry.ProfileState = AccountProfileState.ReadyWithoutAvatar;
-    Assert(entry.StatusSummary == "已接入 · 资料待更新",
+    Assert(entry.StatusSummary == "资料待更新",
         "incomplete avatar data should use the unified profile status");
 
     entry.ProfileState = AccountProfileState.CompatibilityIssue;
-    Assert(entry.StatusSummary == "已接入 · 资料待更新",
+    Assert(entry.StatusSummary == "资料待更新",
         "profile compatibility errors must use the same concise status");
 
     entry.ProfileState = AccountProfileState.ReadyFromCache;
-    Assert(entry.StatusSummary == "已接入 · 使用缓存资料",
+    Assert(entry.StatusSummary == "使用缓存资料",
         "cached identity must be labeled as cached");
 
     entry.ProfileState = AccountProfileState.Ready;

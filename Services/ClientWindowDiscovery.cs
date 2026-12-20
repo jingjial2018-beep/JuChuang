@@ -55,6 +55,7 @@ public static class ClientWindowDiscovery
     {
         var candidates = new List<WindowCandidate>();
         var ownProcessId = Environment.ProcessId;
+        var perScanProcesses = new Dictionary<int, (string Name, long? StartUtcTicks, string? ExecutablePath)>();
 
         NativeMethods.EnumWindows((handle, _) =>
         {
@@ -71,33 +72,24 @@ public static class ClientWindowDiscovery
                     return true;
                 }
 
-                // WhatsApp Store/WebView builds can briefly expose a normal main window
-                // before its title text is populated. Resolve the process first so a blank
-                // title does not make an otherwise valid WhatsApp main window invisible to
-                // the startup scan. WeChat keeps the stricter title requirement below.
-                var (processName, processStartUtcTicks) = TryGetProcessIdentity(processId);
-                var title = ReadWindowTitle(handle);
-                var processLooksLikeWhatsApp = IsWhatsAppProcessName(processName);
-                if (string.IsNullOrWhiteSpace(title) && !processLooksLikeWhatsApp)
+                // Cheap style/owner/rect checks first so we avoid OpenProcess + GetWindowText
+                // for hundreds of unrelated desktop windows and toolwindows.
+                var style = NativeMethods.GetWindowLongPtr(handle, NativeMethods.GWL_EXSTYLE).ToInt64();
+                if ((style & NativeMethods.WS_EX_TOOLWINDOW) != 0)
                 {
                     return true;
                 }
 
-                // WeChat media viewers and other transient windows are normally owned by
-                // the main chat window. They must remain regular desktop popups.
-                // A known primary window owned by this JNest instance must continue
-                // through discovery for role changes and deferred profile retries.
-                // HWND, PID and process start must all match the UI-thread snapshot.
                 var owner = NativeMethods.GetWindow(handle, NativeMethods.GW_OWNER);
                 ManagedWindowIdentity? identity = null;
                 var ownerMatchesManager = owner != IntPtr.Zero
                     && (owner == managerOwner
                         || (secondaryManagerOwner != IntPtr.Zero && owner == secondaryManagerOwner));
-                var isManagedWindow = ownerMatchesManager
-                    && managedWindows is not null && managedWindows.TryGetValue(handle, out identity)
-                    && identity.ProcessId == processId
-                    && processStartUtcTicks == identity.ProcessStartUtcTicks;
-                if (owner != IntPtr.Zero && !isManagedWindow)
+                var hasManagedCandidate = ownerMatchesManager
+                    && managedWindows is not null
+                    && managedWindows.TryGetValue(handle, out identity)
+                    && identity.ProcessId == processId;
+                if (owner != IntPtr.Zero && !hasManagedCandidate)
                 {
                     return true;
                 }
@@ -105,16 +97,36 @@ public static class ClientWindowDiscovery
                 // Attach parks nonselected clients after initially sizing them to 1x1.
                 // New-window size heuristics cannot exclude an already verified primary.
                 if (!NativeMethods.GetWindowRect(handle, out var rect)
-                    || (!isManagedWindow && (rect.Width < 280 || rect.Height < 200)))
+                    || (!hasManagedCandidate && (rect.Width < 280 || rect.Height < 200)))
                     return true;
 
-                var style = NativeMethods.GetWindowLongPtr(handle, NativeMethods.GWL_EXSTYLE).ToInt64();
-                if ((style & NativeMethods.WS_EX_TOOLWINDOW) != 0)
+                if (!perScanProcesses.TryGetValue(processId, out var procInfo))
+                {
+                    procInfo = TryGetProcessIdentityWithPath(processId);
+                    perScanProcesses[processId] = procInfo;
+                }
+
+                var (processName, processStartUtcTicks, executablePath) = procInfo;
+                var isManagedWindow = hasManagedCandidate
+                    && identity is not null
+                    && processStartUtcTicks == identity.ProcessStartUtcTicks;
+                if (owner != IntPtr.Zero && !isManagedWindow)
                 {
                     return true;
                 }
 
-                var windowClass = ReadWindowClass(handle);
+                // WhatsApp Store/WebView builds can briefly expose a normal main window
+                // before its title text is populated. Resolve the process first so a blank
+                // title does not make an otherwise valid WhatsApp main window invisible to
+                // the startup scan. WeChat keeps the stricter title requirement below.
+                var title = NativeMethods.ReadWindowTitle(handle);
+                var processLooksLikeWhatsApp = IsWhatsAppProcessName(processName);
+                if (string.IsNullOrWhiteSpace(title) && !processLooksLikeWhatsApp)
+                {
+                    return true;
+                }
+
+                var windowClass = NativeMethods.ReadWindowClass(handle);
                 var isForcedSelfTestTarget = selfTestTargetProcessId == processId
                     && title.Equals("聚窗窗口托管测试", StringComparison.Ordinal)
                     && windowClass.Contains("HwndWrapper", StringComparison.OrdinalIgnoreCase);
@@ -142,7 +154,7 @@ public static class ClientWindowDiscovery
                     kind,
                     role,
                     (long)rect.Width * rect.Height,
-                    TryReadClientVersion(processId, kind, processStartUtcTicks),
+                    TryReadClientVersion(processId, kind, processStartUtcTicks, executablePath),
                     processStartUtcTicks));
             }
             catch
@@ -169,19 +181,6 @@ public static class ClientWindowDiscovery
             .OrderBy(candidate => candidate.Kind)
             .ThenBy(candidate => candidate.ProcessId)
             .ToArray();
-    }
-
-    private static long? TryReadProcessStartUtcTicks(int processId)
-    {
-        try
-        {
-            using var process = Process.GetProcessById(processId);
-            return process.HasExited ? null : process.StartTime.ToUniversalTime().Ticks;
-        }
-        catch
-        {
-            return null;
-        }
     }
 
     internal static bool IsSameProcessInstance(ClientWindowEntry entry, WindowCandidate candidate)
@@ -292,16 +291,14 @@ public static class ClientWindowDiscovery
             : ClientWindowRole.Unknown;
     }
 
-    private static bool IsAuxiliaryWeChatTitle(string normalizedTitle)
-    {
-        string[] auxiliaryTitleHints =
-        [
-            "图片", "图像", "照片", "视频", "文件", "预览", "浏览",
-            "image", "photo", "picture", "video", "file", "preview", "viewer"
-        ];
+    private static readonly string[] AuxiliaryTitleHints =
+    [
+        "图片", "图像", "照片", "视频", "文件", "预览", "浏览",
+        "image", "photo", "picture", "video", "file", "preview", "viewer"
+    ];
 
-        return auxiliaryTitleHints.Any(normalizedTitle.Contains);
-    }
+    private static bool IsAuxiliaryWeChatTitle(string normalizedTitle)
+        => AuxiliaryTitleHints.Any(normalizedTitle.Contains);
 
     private static bool IsWhatsAppProcessName(string processName)
     {
@@ -328,6 +325,12 @@ public static class ClientWindowDiscovery
 
     private static (string Name, long? StartUtcTicks) TryGetProcessIdentity(int processId)
     {
+        var (name, startUtcTicks, _) = TryGetProcessIdentityWithPath(processId);
+        return (name, startUtcTicks);
+    }
+
+    private static (string Name, long? StartUtcTicks, string? ExecutablePath) TryGetProcessIdentityWithPath(int processId)
+    {
         var now = DateTime.UtcNow;
         var handle = NativeMethods.OpenProcess(NativeMethods.PROCESS_QUERY_LIMITED_INFORMATION, false, processId);
         if (handle != IntPtr.Zero)
@@ -339,7 +342,7 @@ public static class ClientWindowDiscovery
                 {
                     ProcessNameCache.TryRemove(processId, out _);
                     VersionCache.TryRemove(processId, out _);
-                    return (string.Empty, null);
+                    return (string.Empty, null, null);
                 }
 
                 long? startTicks = NativeMethods.GetProcessTimes(handle, out var creationFileTime, out _, out _, out _)
@@ -351,17 +354,18 @@ public static class ClientWindowDiscovery
                     && cached.StartUtcTicks == startTicks.Value
                     && now - cached.CachedUtc < ProcessNameCacheLifetime)
                 {
-                    return (cached.Name, startTicks);
+                    return (cached.Name, startTicks, cached.ExecutablePath);
                 }
 
                 var buffer = new StringBuilder(512);
                 var capacity = buffer.Capacity;
                 if (NativeMethods.QueryFullProcessImageName(handle, 0, buffer, ref capacity) && capacity > 0)
                 {
-                    var name = System.IO.Path.GetFileNameWithoutExtension(buffer.ToString(0, capacity));
+                    var fullPath = buffer.ToString(0, capacity);
+                    var name = System.IO.Path.GetFileNameWithoutExtension(fullPath);
                     if (startTicks.HasValue)
-                        ProcessNameCache[processId] = new ProcessNameCacheEntry(name, startTicks.Value, now);
-                    return (name, startTicks);
+                        ProcessNameCache[processId] = new ProcessNameCacheEntry(name, fullPath, startTicks.Value, now);
+                    return (name, startTicks, fullPath);
                 }
             }
             catch
@@ -381,29 +385,29 @@ public static class ClientWindowDiscovery
             {
                 ProcessNameCache.TryRemove(processId, out _);
                 VersionCache.TryRemove(processId, out _);
-                return (string.Empty, null);
+                return (string.Empty, null, null);
             }
             var startTicks = process.StartTime.ToUniversalTime().Ticks;
             if (ProcessNameCache.TryGetValue(processId, out var cached)
                 && cached.StartUtcTicks == startTicks
                 && now - cached.CachedUtc < ProcessNameCacheLifetime)
             {
-                return (cached.Name, startTicks);
+                return (cached.Name, startTicks, cached.ExecutablePath);
             }
             var name = process.ProcessName;
-            ProcessNameCache[processId] = new ProcessNameCacheEntry(name, startTicks, now);
-            return (name, startTicks);
+            ProcessNameCache[processId] = new ProcessNameCacheEntry(name, null, startTicks, now);
+            return (name, startTicks, null);
         }
         catch
         {
             // 进程可能在枚举窗口期间退出。清掉旧 PID 缓存，避免之后 PID 复用误判。
             ProcessNameCache.TryRemove(processId, out _);
             VersionCache.TryRemove(processId, out _);
-            return (string.Empty, null);
+            return (string.Empty, null, null);
         }
     }
 
-    private static string? TryReadClientVersion(int processId, ClientKind kind, long? knownStartUtcTicks)
+    private static string? TryReadClientVersion(int processId, ClientKind kind, long? knownStartUtcTicks, string? executablePath = null)
     {
         if (kind != ClientKind.WeChat)
         {
@@ -419,6 +423,17 @@ public static class ClientWindowDiscovery
 
         try
         {
+            if (!string.IsNullOrWhiteSpace(executablePath) && knownStartUtcTicks.HasValue)
+            {
+                var startUtcFast = new DateTime(knownStartUtcTicks.Value, DateTimeKind.Utc);
+                var versionTextFast = FileVersionInfo.GetVersionInfo(executablePath).FileVersion?.Trim();
+                var resolvedFast = Version.TryParse(versionTextFast, out var versionFast)
+                    ? versionFast.ToString()
+                    : null;
+                VersionCache[processId] = new VersionCacheEntry(startUtcFast, resolvedFast, DateTime.UtcNow);
+                return resolvedFast;
+            }
+
             using var process = Process.GetProcessById(processId);
             var startUtc = knownStartUtcTicks.HasValue
                 ? new DateTime(knownStartUtcTicks.Value, DateTimeKind.Utc)
@@ -444,7 +459,7 @@ public static class ClientWindowDiscovery
         }
     }
 
-    private readonly record struct ProcessNameCacheEntry(string Name, long StartUtcTicks, DateTime CachedUtc);
+    private readonly record struct ProcessNameCacheEntry(string Name, string? ExecutablePath, long StartUtcTicks, DateTime CachedUtc);
 
     private readonly record struct VersionCacheEntry(DateTime StartUtc, string? Version, DateTime CachedUtc);
 
@@ -492,29 +507,9 @@ public static class ClientWindowDiscovery
         for (var index = 1; index <= entries; index++)
         {
             // Negative PIDs are impossible real process IDs.
-            ProcessNameCache[-index] = new ProcessNameCacheEntry("expired", 0, expired);
+            ProcessNameCache[-index] = new ProcessNameCacheEntry("expired", null, 0, expired);
             VersionCache[-index] = new VersionCacheEntry(expired, "0.0", expired);
         }
         PruneMetadataCaches(force: true);
-    }
-
-    private static string ReadWindowTitle(IntPtr handle)
-    {
-        var length = Math.Min(1024, NativeMethods.GetWindowTextLength(handle) + 1);
-        if (length <= 1)
-        {
-            return string.Empty;
-        }
-
-        var builder = new StringBuilder(length);
-        NativeMethods.GetWindowText(handle, builder, builder.Capacity);
-        return builder.ToString();
-    }
-
-    private static string ReadWindowClass(IntPtr handle)
-    {
-        var builder = new StringBuilder(256);
-        NativeMethods.GetClassName(handle, builder, builder.Capacity);
-        return builder.ToString();
     }
 }

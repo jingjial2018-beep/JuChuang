@@ -251,6 +251,32 @@ public partial class MainWindow
         Show();
         if (WindowState == WindowState.Minimized)
             WindowState = WindowState.Normal;
+        var shellHandle = new System.Windows.Interop.WindowInteropHelper(this).Handle;
+        if (shellHandle != IntPtr.Zero)
+        {
+            if (_wasMaximizedBeforeAnchorMinimize)
+            {
+                _wasMaximizedBeforeAnchorMinimize = false;
+                NativeMethods.ShowWindow(shellHandle, NativeMethods.SW_SHOWNOACTIVATE);
+                NativeMethods.SetWindowPos(shellHandle, NativeMethods.HWND_TOP, 0, 0, 0, 0,
+                    NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE
+                    | NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_SHOWWINDOW);
+                if (WindowState != WindowState.Maximized) WindowState = WindowState.Maximized;
+            }
+            else if (_hasSavedShellPos)
+            {
+                NativeMethods.SetWindowPos(shellHandle, NativeMethods.HWND_TOP,
+                    _savedShellLeft, _savedShellTop, 0, 0,
+                    NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_SHOWWINDOW);
+                _hasSavedShellPos = false;
+            }
+            else
+            {
+                NativeMethods.SetWindowPos(shellHandle, NativeMethods.HWND_TOP, 0, 0, 0, 0,
+                    NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE
+                    | NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_SHOWWINDOW);
+            }
+        }
         SyncTaskbarAnchorBounds();
         WindowHost.HandleOwnerWindowStateChanged(false);
         UpdateLocalClock();
