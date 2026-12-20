@@ -79,13 +79,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     public MainWindow()
     {
         InitializeComponent();
-        SourceInitialized += (_, _) => ApplyTaskbarLargeIcon();
-        Closed += (_, _) =>
-        {
-            ExecuteShutdownCleanup();
-            _taskbarLargeIcon?.Dispose();
-            _titlebarSmallIcon?.Dispose();
-        };
+        Closed += (_, _) => ExecuteShutdownCleanup();
         DataContext = this;
         Entries.CollectionChanged += (_, e) =>
         {
@@ -225,7 +219,6 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         }
 
         DiagnosticLogService.WriteActivityEvent("shutdown-cleanup-start");
-        RestoreWeChatLoginPrompts();
         _isClosing = true;
         // A XAML/constructor startup failure can close this window before its
         // hosted controls and timer fields have been initialized.
@@ -503,7 +496,6 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         if (_isClosing || Dispatcher.HasShutdownStarted) return;
         await TryScanAndAttachAsync();
         if (_isClosing || Dispatcher.HasShutdownStarted) return;
-        SyncWeChatLoginPrompts();
         // 首次启动时某些 WebView/Store 客户端（尤其 WhatsApp）窗口已经可枚举，
         // 但第一次跨进程托管可能正好撞上客户端自身的布局/恢复过程而失败。
         // 只对“已经发现但尚未接入”的窗口做两次短暂重试，不启动新进程，
@@ -633,7 +625,6 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             {
                 if (_isClosing) return;
                 await TryScanAndAttachAsync();
-                SyncWeChatLoginPrompts();
             },
             exception => ReportBackgroundFailure(nameof(ScanTimer_Tick), exception));
 
@@ -1794,7 +1785,6 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             CurrentStatusText.Text = BuildCurrentStatusText(entry, "在线");
         }
         UpdateWindowCount();
-        SyncWeChatLoginPrompts();
         QueueHostedWindowRefresh(entry, showVerified);
         if (_windowsUnlockRecoveryPending) QueueWindowsSessionUnlockRecovery();
     }

@@ -16,13 +16,6 @@ public sealed record WeChatLocalProfile(
     string Nickname,
     string? AvatarPath);
 
-public sealed record WeChatProfileDiagnostic(
-    string AccountId,
-    string AccountDirectory,
-    IReadOnlyList<string> Tables,
-    IReadOnlyList<string> ContactColumns,
-    IReadOnlyDictionary<string, string?> SelfFields);
-
 public enum WeChatProfileFailureStage
 {
     None = 0,
@@ -68,28 +61,7 @@ public static partial class WeChatProfileService
         "D2C7442458020000004889442450488B" +
         "450048844C2448488944254048584C24");
 
-    [GeneratedRegex("[xX]'([0-9a-fA-F]{64,192})'", RegexOptions.CultureInvariant)]
-    private static partial Regex HexLiteralRegex();
-
-    public static WeChatLocalProfile? TryReadProfile(int processId, string accountId)
-    {
-        var result = TryReadProfileDetailed(processId, accountId);
-        if (result.Profile is null)
-        {
-            DiagnosticLogService.WriteDebugEvent($"wechat-profile-read-{result.Stage}", processId);
-        }
-        else if (result.Profile.AvatarPath is null)
-        {
-            DiagnosticLogService.WriteDebugEvent("wechat-profile-avatar-cache-missing", processId);
-        }
-
-        return result.Profile;
-    }
-
-    public static WeChatLocalProfile? TryReadMatchingProfile(
-        int processId,
-        IEnumerable<string> accountIds)
-        => TryReadMatchingProfileDetailed(processId, accountIds).Profile;
+    private static readonly TimeSpan AvatarCacheMaxAge = TimeSpan.FromDays(30);
 
     public static WeChatProfileReadResult TryReadMatchingProfileDetailed(
         int processId,
@@ -173,58 +145,6 @@ public static partial class WeChatProfileService
         {
             context.Fail(WeChatProfileFailureStage.DatabaseOpenFailed, exception.Message);
             return context.ToResult(null);
-        }
-    }
-
-    public static WeChatProfileReadResult TryReadProfileDetailed(int processId, string accountId)
-    {
-        var context = new ProfileReadContext();
-        try
-        {
-            var location = FindAccountLocation(accountId);
-            if (location is null)
-            {
-                context.Fail(
-                    WeChatProfileFailureStage.AccountDirectoryNotFound,
-                    $"no account directory matches '{accountId}' under Documents\\xwechat_files " +
-                    "or Documents\\WeChat Files (custom storage location?)");
-                return context.ToResult(null);
-            }
-
-            var profile = WithDecryptedContactDatabase(
-                processId,
-                location.Value.ContactDatabase,
-                context,
-                databasePath => ReadCurrentAccount(processId, databasePath, accountId, location.Value.AccountDirectory, context));
-            return context.ToResult(profile);
-        }
-        catch (Exception exception)
-        {
-            context.Fail(WeChatProfileFailureStage.DatabaseOpenFailed, exception.Message);
-            return context.ToResult(null);
-        }
-    }
-
-    internal static WeChatProfileDiagnostic? InspectCurrentAccount(int processId, string accountId)
-    {
-        var context = new ProfileReadContext();
-        try
-        {
-            var location = FindAccountLocation(accountId);
-            if (location is null)
-            {
-                return null;
-            }
-
-            return WithDecryptedContactDatabase(
-                processId,
-                location.Value.ContactDatabase,
-                context,
-                databasePath => InspectCurrentAccountDatabase(databasePath, accountId, location.Value.AccountDirectory));
-        }
-        catch
-        {
-            return null;
         }
     }
 
@@ -483,7 +403,53 @@ public static partial class WeChatProfileService
                 }
             }
         }
+        CleanupStaleAvatarCache(cutoff);
         return removed;
+    }
+
+    private static void CleanupStaleAvatarCache(DateTime tmpCutoff)
+    {
+        var cacheRoot = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "JuChuang",
+            "avatar-db-cache");
+        if (!Directory.Exists(cacheRoot)) return;
+        try
+        {
+            if ((new DirectoryInfo(cacheRoot).Attributes & FileAttributes.ReparsePoint) != 0)
+                return;
+        }
+        catch { return; }
+
+        var avatarCutoff = DateTime.UtcNow - AvatarCacheMaxAge;
+        string[] files;
+        try { files = Directory.EnumerateFiles(cacheRoot).ToArray(); }
+        catch { return; }
+
+        foreach (var file in files)
+        {
+            try
+            {
+                if ((File.GetAttributes(file) & FileAttributes.ReparsePoint) != 0)
+                    continue;
+                var fileName = Path.GetFileName(file);
+                var lastWritten = File.GetLastWriteTimeUtc(file);
+                if (fileName.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (lastWritten <= tmpCutoff)
+                        File.Delete(file);
+                }
+                else if (fileName.StartsWith("avatar-", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (lastWritten <= avatarCutoff)
+                        File.Delete(file);
+                }
+            }
+            catch
+            {
+                // Best-effort cleanup of stale avatar cache files.
+            }
+        }
     }
 
     internal static void CleanupCurrentProcessArtifacts()
@@ -915,27 +881,6 @@ public static partial class WeChatProfileService
         }
     }
 
-    private static WeChatProfileDiagnostic InspectCurrentAccountDatabase(
-        string databasePath,
-        string accountId,
-        string accountDirectory)
-    {
-        using var database = NativeSqliteDatabase.OpenReadOnly(databasePath);
-        var tables = database.QueryColumnNames(
-            "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name",
-            nameColumnIndex: 0);
-        var columns = database.QueryColumnNames("PRAGMA table_info(contact)", nameColumnIndex: 1);
-        var selfRow = columns.Count == 0
-            ? new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase)
-            : database.QuerySingle(
-                  $"SELECT {string.Join(",", columns.Select(QuoteIdentifier))} " +
-                  "FROM contact WHERE username=? LIMIT 1",
-                  accountId)
-              ?? new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
-
-        return new WeChatProfileDiagnostic(accountId, accountDirectory, tables, columns, selfRow);
-    }
-
     private static string QuoteIdentifier(string value)
         => $"\"{value.Replace("\"", "\"\"")}\"";
 
@@ -1082,20 +1027,40 @@ public static partial class WeChatProfileService
                             blob[index] ^= ConfigXorMask[index % ConfigXorMask.Length];
                         }
 
-                        var decoded = Encoding.ASCII.GetString(blob);
-                        foreach (Match match in HexLiteralRegex().Matches(decoded))
+                        var candidate = new byte[32];
+                        var explicitSalt = new byte[16];
+                        try
                         {
-                            var run = match.Groups[1].Value;
-                            foreach (var start in CandidateStarts(run.Length))
+                            for (var pos = 0; pos <= blob.Length - 67; pos++)
                             {
-                                if (start + 64 > run.Length)
+                                if ((blob[pos] != (byte)'x' && blob[pos] != (byte)'X') || blob[pos + 1] != (byte)'\'')
                                 {
                                     continue;
                                 }
 
-                                var candidate = Convert.FromHexString(run.AsSpan(start, 64));
-                                try
+                                var runStart = pos + 2;
+                                var runLength = 0;
+                                while (runStart + runLength < blob.Length && IsAsciiHexByte(blob[runStart + runLength]))
                                 {
+                                    runLength++;
+                                }
+
+                                if (runLength is < 64 or > 192
+                                    || runStart + runLength >= blob.Length
+                                    || blob[runStart + runLength] != (byte)'\'')
+                                {
+                                    continue;
+                                }
+
+                                var runBytes = blob.AsSpan(runStart, runLength);
+                                foreach (var start in CandidateStarts(runLength))
+                                {
+                                    if (start + 64 > runLength
+                                        || !TryDecodeAsciiHex(runBytes.Slice(start, 64), candidate))
+                                    {
+                                        continue;
+                                    }
+
                                     if (!IsProbableKey(candidate))
                                     {
                                         continue;
@@ -1110,41 +1075,39 @@ public static partial class WeChatProfileService
                                         }
                                     }
 
-                                    if (start + 96 <= run.Length)
+                                    if (start + 96 <= runLength
+                                        && TryDecodeAsciiHex(runBytes.Slice(start + 64, 32), explicitSalt))
                                     {
-                                        var explicitSalt = Convert.FromHexString(run.AsSpan(start + 64, 32));
-                                        try
+                                        for (var pageIndex = 0; pageIndex < firstPages.Count; pageIndex++)
                                         {
-                                            for (var pageIndex = 0; pageIndex < firstPages.Count; pageIndex++)
+                                            if (VerifyKey(candidate, firstPages[pageIndex], explicitSalt))
                                             {
-                                                if (VerifyKey(candidate, firstPages[pageIndex], explicitSalt))
+                                                if (!verifiedMatches.ContainsKey(pageIndex))
                                                 {
                                                     var keyWithSalt = new byte[48];
                                                     candidate.CopyTo(keyWithSalt, 0);
                                                     explicitSalt.CopyTo(keyWithSalt, 32);
-                                                    if (!verifiedMatches.ContainsKey(pageIndex))
-                                                        verifiedMatches[pageIndex] = keyWithSalt.ToArray();
-                                                    CryptographicOperations.ZeroMemory(keyWithSalt);
+                                                    verifiedMatches[pageIndex] = keyWithSalt;
                                                 }
                                             }
                                         }
-                                        finally
-                                        {
-                                            CryptographicOperations.ZeroMemory(explicitSalt);
-                                        }
+                                    }
+
+                                    if (firstPages.Count == 1 && verifiedMatches.Count == 1)
+                                    {
+                                        var sole = verifiedMatches.Single();
+                                        verifiedMatches.Clear();
+                                        return (sole.Key, sole.Value);
                                     }
                                 }
-                                finally
-                                {
-                                    CryptographicOperations.ZeroMemory(candidate);
-                                }
 
-                                if (firstPages.Count == 1 && verifiedMatches.Count == 1)
-                                {
-                                    var sole = verifiedMatches.Single();
-                                    return (sole.Key, sole.Value);
-                                }
+                                pos = runStart + runLength;
                             }
+                        }
+                        finally
+                        {
+                            CryptographicOperations.ZeroMemory(candidate);
+                            CryptographicOperations.ZeroMemory(explicitSalt);
                         }
                     }
                     finally
@@ -1153,6 +1116,13 @@ public static partial class WeChatProfileService
                     }
                 }
             }
+        }
+        catch
+        {
+            foreach (var key in verifiedMatches.Values)
+                CryptographicOperations.ZeroMemory(key);
+            verifiedMatches.Clear();
+            throw;
         }
         finally
         {
@@ -1169,6 +1139,36 @@ public static partial class WeChatProfileService
             CryptographicOperations.ZeroMemory(key);
         // -1 is an explicit ambiguous verdict, not a successful account match.
         return verifiedMatches.Count > 1 ? (-1, Array.Empty<byte>()) : null;
+    }
+
+    private static bool IsAsciiHexByte(byte b)
+        => (uint)(b - '0') <= 9
+           || (uint)(b - 'a') <= 5
+           || (uint)(b - 'A') <= 5;
+
+    private static int DecodeHexNibble(byte b)
+    {
+        if ((uint)(b - '0') <= 9) return b - '0';
+        if ((uint)(b - 'a') <= 5) return b - 'a' + 10;
+        if ((uint)(b - 'A') <= 5) return b - 'A' + 10;
+        return -1;
+    }
+
+    private static bool TryDecodeAsciiHex(ReadOnlySpan<byte> hexBytes, Span<byte> destination)
+    {
+        if (hexBytes.Length != destination.Length * 2)
+            return false;
+
+        for (var i = 0; i < destination.Length; i++)
+        {
+            var hi = DecodeHexNibble(hexBytes[i * 2]);
+            var lo = DecodeHexNibble(hexBytes[i * 2 + 1]);
+            if (hi < 0 || lo < 0)
+                return false;
+            destination[i] = (byte)((hi << 4) | lo);
+        }
+
+        return true;
     }
 
     private sealed record AccountDatabaseCandidate(

@@ -351,6 +351,13 @@ public partial class MainWindow
                 }
             }
 
+            if (command == WmLButtonUp && _swallowNextCaptionStripUp)
+            {
+                // Always clear on any mouse-up even if the pointer drifted outside the 38-DIP strip.
+                _swallowNextCaptionStripUp = false;
+                return new IntPtr(1);
+            }
+
             if (_guardedClient != IntPtr.Zero
                 && command is (WmLButtonDown or WmLButtonUp or WmLButtonDblClk
                     or WmRButtonDown or WmRButtonUp or WmMButtonDown or WmMButtonUp
@@ -423,6 +430,8 @@ public partial class MainWindow
     {
         _guardedClient = IntPtr.Zero;
         _managerRootHwnd = IntPtr.Zero;
+        _swallowNextCaptionStripUp = false;
+        _lastCaptionStripDownTicks = 0;
         DisposeModalClickShield();
         _modalGuardStack.Clear();
         _modalRootDialog = null;

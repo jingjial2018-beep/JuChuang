@@ -178,6 +178,7 @@ public sealed class ExternalWindowHost : HwndHost
     {
         if (!_hostedWindows.TryGetValue(handle, out var state) || state.CenterInHost == centerInHost) return;
         _hostedWindows[handle] = state with { CenterInHost = centerInHost };
+        _lastClientClipKey = default;
         if (_currentHandle == handle) ResizeCurrentWindow();
     }
 
@@ -442,6 +443,8 @@ public sealed class ExternalWindowHost : HwndHost
             || IsClientHung(handle, "unlock-recover")) return false;
         // A long Windows session lock can leave the clipped native surface stale.
         // Rebuild only the selected window's region after WPF has laid out the host.
+        // The cached clip key must be dropped or ResizeCurrentWindow would skip re-applying it.
+        _lastClientClipKey = default;
         if (!NativeMethods.SetWindowRgn(handle, IntPtr.Zero, true))
         {
             TraceTransitionFailure(handle, "unlock-region-clear");
@@ -510,6 +513,7 @@ public sealed class ExternalWindowHost : HwndHost
             || _currentHandle == IntPtr.Zero || !NativeMethods.IsWindow(_currentHandle)
             || IsClientHung(_currentHandle, "modal-resume")) return;
 
+        _lastClientClipKey = default;
         ResizeCurrentWindow();
         NativeMethods.ShowWindow(_currentHandle, NativeMethods.SW_SHOW);
         var ownerRoot = GetOwnerRoot();
@@ -927,7 +931,22 @@ public sealed class ExternalWindowHost : HwndHost
     {
         if (_hostHandle == IntPtr.Zero) return;
         var tickStart = Stopwatch.GetTimestamp();
-        var popupSnapshot = _hostedWindows.Count > 1 ? CapturePopupWindowSnapshot() : null;
+        // Only enumerate desktop windows for popup hiding when at least one non-selected
+        // hosted window is not yet parked off-screen; idle parked windows skip 1s EnumWindows.
+        var needsPopupSnapshot = false;
+        if (_hostedWindows.Count > 1)
+        {
+            foreach (var h in _hostedWindows.Keys)
+            {
+                var isSelected = _currentHandle == h && !_ownerMinimized && _modalDialogSuppressionCount == 0;
+                if (!isSelected && NativeMethods.IsWindow(h) && !IsParkedOffScreen(h))
+                {
+                    needsPopupSnapshot = true;
+                    break;
+                }
+            }
+        }
+        var popupSnapshot = needsPopupSnapshot ? CapturePopupWindowSnapshot() : null;
         foreach (var handle in _hostedWindows.Keys)
         {
             if (!NativeMethods.IsWindow(handle))
@@ -1010,7 +1029,8 @@ public sealed class ExternalWindowHost : HwndHost
             // 失去标题栏与任务栏按钮，客户端调用 FlashWindowEx 时无法闪烁，也就收不到
             // HSHELL_FLASH 来消息通知。屏幕外停靠后窗口对系统仍是"可见"的，标题栏闪烁
             // 能正常触发通知，而用户看不到它（屏幕外 + 最小化窗口栏外）。
-            ParkWindowOffScreen(handle, popupSnapshot);
+            if (!IsParkedOffScreen(handle))
+                ParkWindowOffScreen(handle, popupSnapshot);
             return;
         }
         if (!NativeMethods.IsWindowVisible(handle)) NativeMethods.ShowWindow(handle, NativeMethods.SW_SHOW);

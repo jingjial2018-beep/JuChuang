@@ -17,6 +17,7 @@ public partial class MainWindow
     private IntPtr _taskbarAnchorHandle;
     private bool _anchorClosingByHost;
     private bool _isAnchorMinimized;
+    private bool _wasMaximizedBeforeAnchorMinimize;
     private bool _hasSavedShellPos;
     private int _savedShellLeft;
     private int _savedShellTop;
@@ -140,11 +141,23 @@ public partial class MainWindow
         {
             _clockTimer.Stop();
             WindowHost.HandleOwnerWindowStateChanged(true);
-            // Park MainWindow off-screen instead of SW_HIDE/Hide() so WPF/DWM keeps
-            // MainWindow's GPU surface warm: zero black flash and zero 1-frame lag on restore.
-            if (shellHandle != IntPtr.Zero && NativeMethods.GetWindowRect(shellHandle, out var rect)
+            if (WindowState == WindowState.Maximized)
+            {
+                // Avoid SetWindowPos(-32000) on a WS_MAXIMIZE window, which can corrupt
+                // Windows 11 maximized work-area alignment or WPF RestoreBounds.
+                _wasMaximizedBeforeAnchorMinimize = true;
+                _hasSavedShellPos = false;
+                if (shellHandle != IntPtr.Zero)
+                    NativeMethods.ShowWindow(shellHandle, NativeMethods.SW_HIDE);
+                else
+                    Hide();
+            }
+            else if (shellHandle != IntPtr.Zero && NativeMethods.GetWindowRect(shellHandle, out var rect)
                 && rect.Left > -20000 && rect.Top > -20000)
             {
+                // Park Normal MainWindow off-screen so WPF/DWM keeps its GPU surface warm:
+                // zero black flash and zero 1-frame lag on restore.
+                _wasMaximizedBeforeAnchorMinimize = false;
                 _savedShellLeft = rect.Left;
                 _savedShellTop = rect.Top;
                 _hasSavedShellPos = true;
@@ -153,6 +166,7 @@ public partial class MainWindow
             }
             else
             {
+                _wasMaximizedBeforeAnchorMinimize = false;
                 Hide();
             }
             RefreshViewedBadgeEntry();
@@ -162,7 +176,16 @@ public partial class MainWindow
         if (!IsVisible) Show();
         if (shellHandle != IntPtr.Zero)
         {
-            if (_hasSavedShellPos)
+            if (_wasMaximizedBeforeAnchorMinimize)
+            {
+                _wasMaximizedBeforeAnchorMinimize = false;
+                NativeMethods.ShowWindow(shellHandle, NativeMethods.SW_SHOWNOACTIVATE);
+                NativeMethods.SetWindowPos(shellHandle, NativeMethods.HWND_TOP, 0, 0, 0, 0,
+                    NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE
+                    | NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_SHOWWINDOW);
+                if (WindowState != WindowState.Maximized) WindowState = WindowState.Maximized;
+            }
+            else if (_hasSavedShellPos)
             {
                 NativeMethods.SetWindowPos(shellHandle, NativeMethods.HWND_TOP,
                     _savedShellLeft, _savedShellTop, 0, 0,
@@ -270,7 +293,24 @@ public partial class MainWindow
                 buffer.Position = 0;
                 using var original = new System.Drawing.Icon(buffer);
                 _taskbarIconSmall = new System.Drawing.Icon(original, new System.Drawing.Size(16, 16));
-                _taskbarIconLarge = new System.Drawing.Icon(original, new System.Drawing.Size(32, 32));
+
+                // Optional custom large taskbar/Alt+Tab icon override (Assets\taskbar.ico).
+                var customTaskbarPath = Path.Combine(AppContext.BaseDirectory, "Assets", "taskbar.ico");
+                if (File.Exists(customTaskbarPath))
+                {
+                    try
+                    {
+                        _taskbarIconLarge = new System.Drawing.Icon(customTaskbarPath);
+                    }
+                    catch
+                    {
+                        _taskbarIconLarge = new System.Drawing.Icon(original, new System.Drawing.Size(32, 32));
+                    }
+                }
+                else
+                {
+                    _taskbarIconLarge = new System.Drawing.Icon(original, new System.Drawing.Size(32, 32));
+                }
             }
             catch
             {
