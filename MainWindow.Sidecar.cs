@@ -100,7 +100,18 @@ public partial class MainWindow
         while (current is not null)
         {
             if (current is System.Windows.Controls.Primitives.ButtonBase) return true;
-            current = System.Windows.Media.VisualTreeHelper.GetParent(current);
+            if (current is System.Windows.Media.Visual or System.Windows.Media.Media3D.Visual3D)
+            {
+                current = System.Windows.Media.VisualTreeHelper.GetParent(current);
+            }
+            else if (current is ContentElement ce)
+            {
+                current = ContentOperations.GetParent(ce) ?? LogicalTreeHelper.GetParent(ce);
+            }
+            else
+            {
+                current = LogicalTreeHelper.GetParent(current);
+            }
         }
         return false;
     }
