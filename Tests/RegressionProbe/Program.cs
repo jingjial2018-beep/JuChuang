@@ -279,8 +279,8 @@ internal static class Program
             }
             Assert(host.AttachWindow(hwnd, false), "selected client background attach failed");
             Assert(host.ShowOnly(hwnd), "selected client did not reach the host bounds");
-            Assert(NativeMethods.GetWindowRgnBox(hwnd, out _) != 0,
-                "selected client lost the host clipping region");
+            Assert(NativeMethods.IsChild(source.Handle, hwnd) || NativeMethods.GetWindowRgnBox(hwnd, out _) != 0,
+                "selected client lost the host containment");
             Assert(host.DetachWindow(hwnd, bringToFront: false),
                 "selected client did not return to the desktop");
         }

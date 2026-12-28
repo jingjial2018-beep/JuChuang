@@ -313,21 +313,13 @@ public sealed class ExternalWindowHost : HwndHost
             var ownerRoot = GetClientOwnerRoot();
             var backgroundShowCommand = wasMinimized
                 ? NativeMethods.SW_SHOWNOACTIVATE : NativeMethods.SW_SHOWNA;
-            if (wasMinimized)
-            {
-                NativeMethods.ShowWindow(handle, makeActive ? NativeMethods.SW_RESTORE : backgroundShowCommand);
-            }
+            var prevForeground = !makeActive ? NativeMethods.GetForegroundWindow() : IntPtr.Zero;
 
             var insetReferenceRect = originalRect;
-            if (wasMinimized && NativeMethods.GetWindowRect(handle, out var restoredRect)
-                && restoredRect.Width > 0 && restoredRect.Height > 0)
-            {
-                insetReferenceRect = restoredRect;
-            }
 
             // Attempt true cross-process SetParent + WS_CHILD embedding first (no floating overlay,
-            // no hole-punching). If a client (e.g. UWP/WinUI) rejects SetParent, seamlessly fall
-            // back to the existing top-level overlay hosting.
+            // no hole-punching). Strip WS_MINIMIZE via ChildEmbedPolicy BEFORE reparenting so a
+            // minimized background client restores cleanly without stealing foreground focus.
             var childEmbedded = false;
             var childStyle = ChildEmbedPolicy.CreateChildStyle(originalStyle);
             var childExStyle = ChildEmbedPolicy.CreateChildExtendedStyle(originalExStyle);
@@ -346,6 +338,11 @@ public sealed class ExternalWindowHost : HwndHost
                     NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE
                     | NativeMethods.SWP_NOZORDER | NativeMethods.SWP_NOACTIVATE
                     | NativeMethods.SWP_FRAMECHANGED | NativeMethods.SWP_SHOWWINDOW);
+                if (!makeActive && prevForeground != IntPtr.Zero && NativeMethods.IsWindow(prevForeground)
+                    && NativeMethods.GetForegroundWindow() != prevForeground)
+                {
+                    NativeMethods.SetForegroundWindow(prevForeground);
+                }
                 DiagnosticLogService.WriteActivityEvent($"host-child-embed-ok hwnd=0x{handle.ToInt64():X}");
             }
             else
@@ -356,6 +353,11 @@ public sealed class ExternalWindowHost : HwndHost
                 if (!makeActive && ownerRoot != IntPtr.Zero)
                     NativeMethods.SetWindowLongPtr(handle, NativeMethods.GWLP_HWNDPARENT, ownerRoot);
                 NativeMethods.ShowWindow(handle, makeActive ? NativeMethods.SW_RESTORE : backgroundShowCommand);
+                if (wasMinimized && NativeMethods.GetWindowRect(handle, out var restoredRect)
+                    && restoredRect.Width > 0 && restoredRect.Height > 0)
+                {
+                    insetReferenceRect = restoredRect;
+                }
             }
 
             var state = new HostedWindowState(
