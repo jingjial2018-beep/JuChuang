@@ -36,6 +36,13 @@ public sealed class ExternalWindowHost : HwndHost
     private IntPtr _moveSizeHook;
     private IntPtr _locationHook;
     private IntPtr _dialogShowHook;
+    private IntPtr _minimizeHook;
+    private bool _sidecarDockMode;
+    private SidecarDockPolicy.PixelRect? _sidecarAnchorFrame;
+    public bool SidecarDockMode => _sidecarDockMode;
+    public IntPtr CurrentHandle => _currentHandle;
+    public event Action<IntPtr, SidecarDockPolicy.PixelRect>? SidecarClientBoundsChanged;
+    public event Action<IntPtr, bool>? SidecarClientMinimizedChanged;
     private readonly Dictionary<IntPtr, HiddenDialogRecord> _hiddenDialogs = [];
     private bool _updatingDialogs;
     private sealed record HiddenDialogRecord(IntPtr Hwnd, int Pid, IntPtr OwnerHwnd, NativeMethods.RECT RectAtHide);
@@ -73,6 +80,131 @@ public sealed class ExternalWindowHost : HwndHost
 
     public bool IsReady => _hostHandle != IntPtr.Zero;
     public bool Contains(IntPtr handle) => _hostedWindows.ContainsKey(handle);
+
+    public void SetSidecarDockMode(bool enabled)
+    {
+        if (_sidecarDockMode == enabled) return;
+        _sidecarDockMode = enabled;
+        _lastClientClipKey = default;
+        if (enabled)
+        {
+            RestoreSolidShell();
+            foreach (var (hwnd, state) in _hostedWindows)
+            {
+                if (!NativeMethods.IsWindow(hwnd) || IsClientHung(hwnd, "sidecar-enable")) continue;
+                NativeMethods.SetWindowRgn(hwnd, IntPtr.Zero, true);
+                NativeMethods.SetWindowLongPtr(hwnd, NativeMethods.GWLP_HWNDPARENT, state.Owner);
+                NativeMethods.SetWindowLongPtr(hwnd, NativeMethods.GWL_STYLE, state.Style);
+                NativeMethods.SetWindowLongPtr(hwnd, NativeMethods.GWL_EXSTYLE, state.ExtendedStyle);
+                NativeMethods.SetWindowPos(hwnd, IntPtr.Zero, 0, 0, 0, 0,
+                    NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE
+                    | NativeMethods.SWP_NOZORDER | NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_FRAMECHANGED);
+            }
+            if (_currentHandle != IntPtr.Zero && NativeMethods.IsWindow(_currentHandle))
+            {
+                SyncSidecarAnchorAndNotify(_currentHandle);
+            }
+        }
+        else
+        {
+            _sidecarAnchorFrame = null;
+            if (_currentHandle != IntPtr.Zero && NativeMethods.IsWindow(_currentHandle))
+            {
+                ShowOnly(_currentHandle);
+            }
+        }
+    }
+
+    public bool TryGetCurrentSidecarFrame(out SidecarDockPolicy.PixelRect frame)
+    {
+        frame = default;
+        if (_currentHandle == IntPtr.Zero || !NativeMethods.IsWindow(_currentHandle)) return false;
+        return TryGetVisibleFrame(_currentHandle, out frame);
+    }
+
+    public void MoveActiveSidecarClientBy(int deltaX, int deltaY)
+    {
+        if (!_sidecarDockMode || (deltaX == 0 && deltaY == 0)
+            || _currentHandle == IntPtr.Zero || !NativeMethods.IsWindow(_currentHandle)
+            || NativeMethods.IsIconic(_currentHandle) || IsClientHung(_currentHandle, "sidecar-drag"))
+            return;
+        if (!NativeMethods.GetWindowRect(_currentHandle, out var rect)) return;
+        NativeMethods.SetWindowPos(
+            _currentHandle,
+            IntPtr.Zero,
+            rect.Left + deltaX,
+            rect.Top + deltaY,
+            rect.Width,
+            rect.Height,
+            NativeMethods.SWP_NOZORDER | NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_NOSIZE);
+        SyncSidecarAnchorAndNotify(_currentHandle);
+    }
+
+    private static bool TryGetVisibleFrame(IntPtr hwnd, out SidecarDockPolicy.PixelRect frame)
+    {
+        if (NativeMethods.TryGetExtendedFrameBounds(hwnd, out var ext) && ext.Width > 0 && ext.Height > 0)
+        {
+            frame = new SidecarDockPolicy.PixelRect(ext.Left, ext.Top, ext.Right, ext.Bottom);
+            return true;
+        }
+        if (NativeMethods.GetWindowRect(hwnd, out var wr) && wr.Width > 0 && wr.Height > 0)
+        {
+            frame = new SidecarDockPolicy.PixelRect(wr.Left, wr.Top, wr.Right, wr.Bottom);
+            return true;
+        }
+        frame = default;
+        return false;
+    }
+
+    private void SyncSidecarAnchorAndNotify(IntPtr handle)
+    {
+        if (!_sidecarDockMode || handle != _currentHandle || handle == IntPtr.Zero
+            || !NativeMethods.IsWindow(handle) || NativeMethods.IsIconic(handle)
+            || IsParkedOffScreen(handle))
+            return;
+        if (!TryGetVisibleFrame(handle, out var visible)) return;
+        if (visible.Left < -10000 || visible.Top < -10000 || visible.Width < 120 || visible.Height < 120) return;
+        _sidecarAnchorFrame = visible;
+        SidecarClientBoundsChanged?.Invoke(handle, visible);
+    }
+
+    private void ApplySidecarBoundsTo(IntPtr handle)
+    {
+        if (!_hostedWindows.TryGetValue(handle, out var state)) return;
+        NativeMethods.SetWindowRgn(handle, IntPtr.Zero, true);
+        if (_sidecarAnchorFrame is { Width: >= 200, Height: >= 200 } target
+            && NativeMethods.GetWindowRect(handle, out var curRect)
+            && TryGetVisibleFrame(handle, out var curVis))
+        {
+            var aligned = SidecarDockPolicy.ComputeAlignedWindowRect(
+                target,
+                new SidecarDockPolicy.PixelRect(curRect.Left, curRect.Top, curRect.Right, curRect.Bottom),
+                curVis);
+            NativeMethods.SetWindowPos(
+                handle,
+                NativeMethods.HWND_TOP,
+                aligned.Left,
+                aligned.Top,
+                aligned.Width,
+                aligned.Height,
+                NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_SHOWWINDOW | NativeMethods.SWP_FRAMECHANGED);
+            return;
+        }
+        if (IsParkedOffScreen(handle))
+        {
+            var width = Math.Max(720, state.Rect.Width);
+            var height = Math.Max(560, state.Rect.Height);
+            var (left, top) = ClampRestoreOrigin(handle, state.Rect.Left, state.Rect.Top, width, height);
+            NativeMethods.SetWindowPos(
+                handle,
+                NativeMethods.HWND_TOP,
+                left,
+                top,
+                width,
+                height,
+                NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_SHOWWINDOW);
+        }
+    }
 
     // Observe WPF's per-monitor DPI transition without taking over native
     // ownership or changing the established 100%/200% cold-start behavior.
@@ -201,6 +333,7 @@ public sealed class ExternalWindowHost : HwndHost
 
     public void EnsureShellAboveClient()
     {
+        if (_sidecarDockMode) return;
         if (_ownerMinimized || _modalDialogSuppressionCount != 0 || IsZOrderSuppressed) return;
         var ownerRoot = GetOwnerRoot();
         if (ownerRoot == IntPtr.Zero || !NativeMethods.IsWindow(ownerRoot)) return;
@@ -270,7 +403,7 @@ public sealed class ExternalWindowHost : HwndHost
             var ownerRoot = GetClientOwnerRoot();
             // Establish ownership before a background client becomes visible.
             // SW_RESTORE activates the window even when later positioning uses NOACTIVATE.
-            if (!makeActive && ownerRoot != IntPtr.Zero)
+            if (!_sidecarDockMode && !makeActive && ownerRoot != IntPtr.Zero)
                 NativeMethods.SetWindowLongPtr(handle, NativeMethods.GWLP_HWNDPARENT, ownerRoot);
             var backgroundShowCommand = wasMinimized
                 ? NativeMethods.SW_SHOWNOACTIVATE : NativeMethods.SW_SHOWNA;
@@ -293,32 +426,35 @@ public sealed class ExternalWindowHost : HwndHost
                 disableMaximize,
                 centerInHost);
 
-            NativeMethods.ApplyNativeChromeState(handle, nativeChrome);
-            NativeMethods.SetWindowLongPtr(
-                handle,
-                NativeMethods.GWL_STYLE,
-                CreateOverlayStyle(state.Style, isVisible: true, disableMaximize: state.DisableMaximize));
-            NativeMethods.SetWindowLongPtr(
-                handle,
-                NativeMethods.GWL_EXSTYLE,
-                CreateOverlayExtendedStyle(state.ExtendedStyle));
-            if (makeActive && ownerRoot != IntPtr.Zero)
+            if (!_sidecarDockMode)
             {
-                NativeMethods.SetWindowLongPtr(handle, NativeMethods.GWLP_HWNDPARENT, ownerRoot);
+                NativeMethods.ApplyNativeChromeState(handle, nativeChrome);
+                NativeMethods.SetWindowLongPtr(
+                    handle,
+                    NativeMethods.GWL_STYLE,
+                    CreateOverlayStyle(state.Style, isVisible: true, disableMaximize: state.DisableMaximize));
+                NativeMethods.SetWindowLongPtr(
+                    handle,
+                    NativeMethods.GWL_EXSTYLE,
+                    CreateOverlayExtendedStyle(state.ExtendedStyle));
+                if (makeActive && ownerRoot != IntPtr.Zero)
+                {
+                    NativeMethods.SetWindowLongPtr(handle, NativeMethods.GWLP_HWNDPARENT, ownerRoot);
+                }
+                var attachZOrderFlags = !IsZOrderSuppressed
+                    && IsManagerForegroundWindow(NativeMethods.GetForegroundWindow(), handle)
+                    ? 0u
+                    : NativeMethods.SWP_NOZORDER;
+                NativeMethods.SetWindowPos(
+                    handle,
+                    NativeMethods.HWND_TOP,
+                    0,
+                    0,
+                    0,
+                    0,
+                    NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE
+                    | NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_FRAMECHANGED | attachZOrderFlags);
             }
-            var attachZOrderFlags = !IsZOrderSuppressed
-                && IsManagerForegroundWindow(NativeMethods.GetForegroundWindow(), handle)
-                ? 0u
-                : NativeMethods.SWP_NOZORDER;
-            NativeMethods.SetWindowPos(
-                handle,
-                NativeMethods.HWND_TOP,
-                0,
-                0,
-                0,
-                0,
-                NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE
-                | NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_FRAMECHANGED | attachZOrderFlags);
             // 保留客户端完整原生样式：不清除标题栏/边框/圆角，仅在接入时清掉
             // 可能残留的旧裁剪区域，后续由 ApplyClipRegion 重新设定圆角裁剪。
             NativeMethods.SetWindowRgn(handle, IntPtr.Zero, true);
@@ -346,6 +482,37 @@ public sealed class ExternalWindowHost : HwndHost
         if (!_hostedWindows.ContainsKey(handle) || !NativeMethods.IsWindow(handle))
         {
             return false;
+        }
+
+        if (_sidecarDockMode)
+        {
+            if (_currentHandle != IntPtr.Zero && _currentHandle != handle
+                && NativeMethods.IsWindow(_currentHandle)
+                && !NativeMethods.IsIconic(_currentHandle)
+                && !IsParkedOffScreen(_currentHandle)
+                && TryGetVisibleFrame(_currentHandle, out var prevFrame)
+                && prevFrame.Left > -10000 && prevFrame.Width >= 200 && prevFrame.Height >= 200)
+            {
+                _sidecarAnchorFrame = prevFrame;
+            }
+
+            RestoreSolidShell();
+            ParkHostedWindows(exceptHandle: handle);
+            _currentHandle = handle;
+            if (IsClientHung(handle, "sidecar-show")) return false;
+            if (!_ownerMinimized && _modalDialogSuppressionCount == 0)
+            {
+                ApplySidecarBoundsTo(handle);
+                NativeMethods.ShowWindow(handle,
+                    NativeMethods.IsIconic(handle) ? NativeMethods.SW_RESTORE : NativeMethods.SW_SHOW);
+                NativeMethods.SetWindowPos(handle, NativeMethods.HWND_TOP, 0, 0, 0, 0,
+                    NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE
+                    | NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_SHOWWINDOW);
+                ScheduleActivation(handle);
+                RestoreOwnedLoginDialog(handle);
+                SyncSidecarAnchorAndNotify(handle);
+            }
+            return NativeMethods.IsWindow(handle) && NativeMethods.IsWindowVisible(handle);
         }
 
         if (_holePunchOwnerTarget != IntPtr.Zero && _holePunchOwnerTarget != handle)
@@ -427,7 +594,7 @@ public sealed class ExternalWindowHost : HwndHost
         {
             if (hostedHandle == exceptHandle || !NativeMethods.IsWindow(hostedHandle)) continue;
             if (IsClientHung(hostedHandle, "park")) continue;
-            if (clientOwnerRoot != IntPtr.Zero
+            if (!_sidecarDockMode && clientOwnerRoot != IntPtr.Zero
                 && NativeMethods.GetWindow(hostedHandle, NativeMethods.GW_OWNER) != clientOwnerRoot)
             {
                 NativeMethods.SetWindowLongPtr(hostedHandle, NativeMethods.GWLP_HWNDPARENT, clientOwnerRoot);
@@ -481,10 +648,22 @@ public sealed class ExternalWindowHost : HwndHost
             && !IsClientHung(_currentHandle, "minimize-restore"))
         {
             _lastClientClipKey = default;
-            ResizeCurrentWindow();
-            NativeMethods.ShowWindow(_currentHandle, NativeMethods.SW_SHOW);
-            RestoreOwnedLoginDialog(_currentHandle, "minimize-restore");
-            ScheduleActivation(_currentHandle);
+            if (_sidecarDockMode)
+            {
+                ApplySidecarBoundsTo(_currentHandle);
+                NativeMethods.ShowWindow(_currentHandle,
+                    NativeMethods.IsIconic(_currentHandle) ? NativeMethods.SW_RESTORE : NativeMethods.SW_SHOW);
+                RestoreOwnedLoginDialog(_currentHandle, "minimize-restore");
+                ScheduleActivation(_currentHandle);
+                SyncSidecarAnchorAndNotify(_currentHandle);
+            }
+            else
+            {
+                ResizeCurrentWindow();
+                NativeMethods.ShowWindow(_currentHandle, NativeMethods.SW_SHOW);
+                RestoreOwnedLoginDialog(_currentHandle, "minimize-restore");
+                ScheduleActivation(_currentHandle);
+            }
         }
     }
 
@@ -514,6 +693,16 @@ public sealed class ExternalWindowHost : HwndHost
             || IsClientHung(_currentHandle, "modal-resume")) return;
 
         _lastClientClipKey = default;
+        if (_sidecarDockMode)
+        {
+            ApplySidecarBoundsTo(_currentHandle);
+            NativeMethods.ShowWindow(_currentHandle,
+                NativeMethods.IsIconic(_currentHandle) ? NativeMethods.SW_RESTORE : NativeMethods.SW_SHOW);
+            ScheduleActivation(_currentHandle);
+            RestoreOwnedLoginDialog(_currentHandle, "modal-resume");
+            SyncSidecarAnchorAndNotify(_currentHandle);
+            return;
+        }
         ResizeCurrentWindow();
         NativeMethods.ShowWindow(_currentHandle, NativeMethods.SW_SHOW);
         var ownerRoot = GetOwnerRoot();
@@ -697,6 +886,7 @@ public sealed class ExternalWindowHost : HwndHost
 
     private void ResizeCurrentWindow()
     {
+        if (_sidecarDockMode) return;
         if (_modalDialogSuppressionCount != 0 || _ownerMinimized
             || _hostHandle == IntPtr.Zero || _currentHandle == IntPtr.Zero
             || !NativeMethods.IsWindow(_currentHandle)
@@ -995,6 +1185,22 @@ public sealed class ExternalWindowHost : HwndHost
         if (IsClientHung(handle, "enforce")) return;
         var selected = _currentHandle == handle && !_ownerMinimized
             && _modalDialogSuppressionCount == 0;
+        if (_sidecarDockMode)
+        {
+            if (!selected)
+            {
+                if (!IsParkedOffScreen(handle))
+                    ParkWindowOffScreen(handle, popupSnapshot);
+                return;
+            }
+            if (!NativeMethods.IsIconic(handle))
+            {
+                if (!NativeMethods.IsWindowVisible(handle))
+                    NativeMethods.ShowWindow(handle, NativeMethods.SW_SHOWNOACTIVATE);
+                SyncSidecarAnchorAndNotify(handle);
+            }
+            return;
+        }
         // 托管窗口统一保持 WS_VISIBLE：选中的在容器内显示，非选中的停靠到屏幕外。
         // 若按 selected 清除 WS_VISIBLE，非选中窗口会被"隐藏"，其标题栏无法闪烁，
         // FlashWindowEx/HSHELL_FLASH 来消息通知会失效。真正的显隐区分交给停靠位置。
@@ -1131,8 +1337,12 @@ public sealed class ExternalWindowHost : HwndHost
     private bool VerifyHostedWindow(IntPtr handle, bool active)
     {
         if (!NativeMethods.IsWindow(handle) || !NativeMethods.IsWindowVisible(handle)
-            || !_hostedWindows.TryGetValue(handle, out var state)
-            || !HasExpectedOwnership(handle, active, state)
+            || !_hostedWindows.TryGetValue(handle, out var state)) return false;
+        if (_sidecarDockMode)
+        {
+            return active ? !IsParkedOffScreen(handle) : IsParkedOffScreen(handle);
+        }
+        if (!HasExpectedOwnership(handle, active, state)
             || NativeMethods.GetWindowLongPtr(handle, NativeMethods.GWL_EXSTYLE)
                 != CreateOverlayExtendedStyle(state.ExtendedStyle)
             || !NativeMethods.GetWindowRect(handle, out var actual)) return false;
@@ -1202,6 +1412,9 @@ public sealed class ExternalWindowHost : HwndHost
         _dialogShowHook = NativeMethods.SetWinEventHook(NativeMethods.EVENT_OBJECT_SHOW, NativeMethods.EVENT_OBJECT_SHOW,
             IntPtr.Zero, _winEventCallback, 0, 0,
             NativeMethods.WINEVENT_OUTOFCONTEXT | NativeMethods.WINEVENT_SKIPOWNPROCESS);
+        _minimizeHook = NativeMethods.SetWinEventHook(NativeMethods.EVENT_SYSTEM_MINIMIZESTART,
+            NativeMethods.EVENT_SYSTEM_MINIMIZEEND, IntPtr.Zero, _winEventCallback, 0, 0,
+            NativeMethods.WINEVENT_OUTOFCONTEXT | NativeMethods.WINEVENT_SKIPOWNPROCESS);
         PopupTrace(() => $"wechat-popup-hook-installed handle={_dialogShowHook} valid={_dialogShowHook != IntPtr.Zero} lastError={System.Runtime.InteropServices.Marshal.GetLastWin32Error()}");
         _windowLockTimer.Start();
     }
@@ -1215,6 +1428,7 @@ public sealed class ExternalWindowHost : HwndHost
         _trailingLocationRechecks.Clear();
         _lastLocationEventTicks.Clear();
         if (_dialogShowHook != IntPtr.Zero) { NativeMethods.UnhookWinEvent(_dialogShowHook); _dialogShowHook = IntPtr.Zero; }
+        if (_minimizeHook != IntPtr.Zero) { NativeMethods.UnhookWinEvent(_minimizeHook); _minimizeHook = IntPtr.Zero; }
         foreach (var owner in _hiddenDialogs.Keys.ToArray()) ReleaseOwnedLoginDialog(owner);
         if (_moveSizeHook != IntPtr.Zero) { NativeMethods.UnhookWinEvent(_moveSizeHook); _moveSizeHook = IntPtr.Zero; }
         if (_locationHook != IntPtr.Zero) { NativeMethods.UnhookWinEvent(_locationHook); _locationHook = IntPtr.Zero; }
@@ -1241,6 +1455,27 @@ public sealed class ExternalWindowHost : HwndHost
         if (eventType == NativeMethods.EVENT_OBJECT_LOCATIONCHANGE
             && (objectId != NativeMethods.OBJID_WINDOW || childId != NativeMethods.CHILDID_SELF))
         {
+            return;
+        }
+        if (_sidecarDockMode)
+        {
+            if (window == _currentHandle)
+            {
+                if (eventType == NativeMethods.EVENT_SYSTEM_MINIMIZESTART || eventType == NativeMethods.EVENT_SYSTEM_MINIMIZEEND)
+                {
+                    var isMin = eventType == NativeMethods.EVENT_SYSTEM_MINIMIZESTART;
+                    if (!Dispatcher.HasShutdownStarted && !Dispatcher.HasShutdownFinished)
+                        _ = Dispatcher.BeginInvoke(DispatcherPriority.Send,
+                            new Action(() => SidecarClientMinimizedChanged?.Invoke(window, isMin)));
+                    return;
+                }
+                if (eventType == NativeMethods.EVENT_OBJECT_LOCATIONCHANGE || eventType == NativeMethods.EVENT_SYSTEM_MOVESIZEEND)
+                {
+                    if (!Dispatcher.HasShutdownStarted && !Dispatcher.HasShutdownFinished)
+                        _ = Dispatcher.BeginInvoke(DispatcherPriority.Send,
+                            new Action(() => SyncSidecarAnchorAndNotify(window)));
+                }
+            }
             return;
         }
         if (eventType == NativeMethods.EVENT_SYSTEM_MOVESIZESTART)

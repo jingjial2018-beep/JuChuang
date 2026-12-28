@@ -22,6 +22,8 @@ public sealed class AppSettings
 
     public bool WindowMaximized { get; set; }
 
+    public bool UseSidecarDockMode { get; set; } = true;
+
     public bool LaunchAtStartup { get; set; }
 
     public bool EnableTaskbarFlash { get; set; } = true;

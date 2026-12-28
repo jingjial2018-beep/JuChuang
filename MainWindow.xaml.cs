@@ -228,6 +228,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             return;
         }
         AppSettings.SaveProblem -= OnSettingsSaveProblem;
+        CleanupSidecarDock();
         StopNativeCaptionGuard();
         EndTrayMenuDismissTracking();
         // Fixed window sizing: do not remember prior position, size or maximized state.
@@ -305,6 +306,12 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         if (IsJNestProtected || WindowState == WindowState.Maximized) return;
         var collapsing = !IsSidebarCollapsed;
         SetSidebarCollapsed(collapsing);
+        if (_isSidecarVisualActive)
+        {
+            UpdateSidecarHeaderLayout();
+            UpdateSidecarPresentation();
+            return;
+        }
         AdjustFrameForSidebar(collapsing);
     }
 
@@ -466,6 +473,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         // Fixed startup size and centered position come from MainWindow.xaml.
         _isPreviewMode = Environment.GetCommandLineArgs()
             .Any(argument => argument.Equals("--preview", StringComparison.OrdinalIgnoreCase));
+        InitializeSidecarDock();
 
         if (_isPreviewMode)
         {
@@ -1734,6 +1742,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             CurrentStatusText.Text = "尚未接入";
             CurrentStatusDot.Fill = new SolidColorBrush(Color.FromRgb(148, 163, 184));
             PopOutButton.IsEnabled = false;
+            UpdateSidecarPresentation();
             return;
         }
 
@@ -1755,6 +1764,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             CurrentStatusText.Text = "窗口已关闭";
             PopOutButton.IsEnabled = false;
             SetEmptyState("客户端窗口已关闭", "重新打开客户端后，JNest会尝试把它接回原来的位置。");
+            UpdateSidecarPresentation();
             return;
         }
 
@@ -1766,6 +1776,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             PopOutButton.ToolTip = "将当前客户端重新嵌入 JNest";
             WindowHost.HideAll();
             SetEmptyState("窗口已弹出到桌面", "点击顶部“嵌入窗口”即可把它放回JNest。");
+            UpdateSidecarPresentation();
             return;
         }
 
@@ -1785,6 +1796,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             CurrentStatusText.Text = BuildCurrentStatusText(entry, "在线");
         }
         UpdateWindowCount();
+        UpdateSidecarPresentation();
         QueueHostedWindowRefresh(entry, showVerified);
         if (_windowsUnlockRecoveryPending) QueueWindowsSessionUnlockRecovery();
     }

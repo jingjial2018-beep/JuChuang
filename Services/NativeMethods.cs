@@ -22,6 +22,12 @@ internal static class NativeMethods
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     internal static extern IntPtr SendMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
 
+    [DllImport("user32.dll")]
+    internal static extern bool IsIconic(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    internal static extern bool GetCursorPos(out POINT lpPoint);
+
     internal const int GWL_STYLE = -16;
     internal const int GWL_EXSTYLE = -20;
     internal const int GWLP_WNDPROC = -4;
@@ -41,6 +47,7 @@ internal static class NativeMethods
     internal const int SW_HIDE = 0;
     internal const int SW_SHOWNOACTIVATE = 4;
     internal const int SW_SHOW = 5;
+    internal const int SW_MINIMIZE = 6;
     internal const int SW_SHOWNA = 8;
     internal const int SW_RESTORE = 9;
 
@@ -82,6 +89,8 @@ internal static class NativeMethods
     internal const int NOTIFY_FOR_THIS_SESSION = 0;
     internal const uint EVENT_SYSTEM_MOVESIZESTART = 0x000A;
     internal const uint EVENT_SYSTEM_MOVESIZEEND = 0x000B;
+    internal const uint EVENT_SYSTEM_MINIMIZESTART = 0x0016;
+    internal const uint EVENT_SYSTEM_MINIMIZEEND = 0x0017;
     internal const uint EVENT_OBJECT_SHOW = 0x8002;
     internal const uint EVENT_OBJECT_LOCATIONCHANGE = 0x800B;
     internal const uint EVENT_OBJECT_STATECHANGE = 0x800A;

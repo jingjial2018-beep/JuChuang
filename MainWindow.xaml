@@ -216,12 +216,12 @@
             CornerRadius="10">
         <Grid ClipToBounds="True">
             <Grid.RowDefinitions>
-                <RowDefinition Height="44" />
+                <RowDefinition x:Name="TitleBarRow" Height="44" />
                 <RowDefinition Height="*" />
-                <RowDefinition Height="32" />
+                <RowDefinition x:Name="StatusBarRow" Height="32" />
             </Grid.RowDefinitions>
 
-            <Border Grid.Row="0"
+            <Border x:Name="TitleBarBorder" Grid.Row="0"
                     Background="{StaticResource ChromeSurfaceBrush}"
                     BorderBrush="{StaticResource BorderBrush}"
                     BorderThickness="0,0,0,1"
@@ -307,6 +307,8 @@
                                     </MenuItem>
                                     <MenuItem Header="全部接入" Click="ReconnectAll_Click"><MenuItem.Icon><Image Width="20" Height="20" Stretch="Uniform" RenderOptions.BitmapScalingMode="HighQuality" Source="{x:Static icons:MenuIconAssets.AttachAll}"/></MenuItem.Icon></MenuItem>
                                     <MenuItem Header="扫描客户端" Click="ScanClients_Click"><MenuItem.Icon><Image Width="20" Height="20" Stretch="Uniform" RenderOptions.BitmapScalingMode="HighQuality" Source="{x:Static icons:MenuIconAssets.Scan}"/></MenuItem.Icon></MenuItem>
+                                    <MenuItem x:Name="SidecarModeMenuItem" Header="贴边伴生模式（试验）" IsCheckable="True" Click="ToggleSidecarMode_Click"
+                                              ToolTip="不嵌入大壳，改为紧贴客户端左侧的独立悬浮侧栏，支持自由拖动客户端与原地热切账号" />
                                     <Separator/>
                                     <MenuItem Header="锁定 JNest" Click="LockJNest_Click">
                                         <MenuItem.Icon>
@@ -366,18 +368,38 @@
                     <ColumnDefinition x:Name="SidebarColumn" Width="230" />
                     <!-- Keep the original Grid.Column indices without a visible or interactive divider. -->
                     <ColumnDefinition Width="0" />
-                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition x:Name="WorkspaceColumn" Width="*" />
                 </Grid.ColumnDefinitions>
 
                 <!-- One flat surface shared with the status header and workspace. -->
-                <Border Grid.Column="0" Background="{StaticResource UnifiedWorkspaceBrush}" BorderThickness="0">
+                <Border x:Name="SidebarContainerBorder" Grid.Column="0" Background="{StaticResource UnifiedWorkspaceBrush}" BorderThickness="0">
                     <Grid>
                         <Grid.RowDefinitions>
                             <RowDefinition Height="48" />
                             <RowDefinition Height="*" />
                             <RowDefinition Height="Auto" />
                         </Grid.RowDefinitions>
-                        <Grid Grid.Row="0">
+                        <Grid x:Name="SidebarHeaderGrid" Grid.Row="0" Background="Transparent" MouseLeftButtonDown="SidecarHeader_MouseLeftButtonDown">
+                            <Button x:Name="SidecarMenuButton" Width="34" Height="34" HorizontalAlignment="Left"
+                                    VerticalAlignment="Center" Margin="10,0,0,0" Background="#E4E7EB"
+                                    BorderThickness="0" Focusable="False" FocusVisualStyle="{x:Null}" Cursor="Hand"
+                                    ToolTip="菜单" Visibility="Collapsed" Click="SidecarMenuButton_Click">
+                                <Button.Template>
+                                    <ControlTemplate TargetType="Button">
+                                        <Border x:Name="MenuCircle" Background="{TemplateBinding Background}" CornerRadius="17">
+                                            <Path Width="14" Height="14" Stroke="#344054" StrokeThickness="1.5"
+                                                  StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                                                  HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                  Data="M2,3 H12 M2,7 H12 M2,11 H12"/>
+                                        </Border>
+                                        <ControlTemplate.Triggers>
+                                            <Trigger Property="IsMouseOver" Value="True">
+                                                <Setter TargetName="MenuCircle" Property="Background" Value="#D4DAE2"/>
+                                            </Trigger>
+                                        </ControlTemplate.Triggers>
+                                    </ControlTemplate>
+                                </Button.Template>
+                            </Button>
                             <TextBlock x:Name="SidebarHeading" Margin="20,0,48,0" FontSize="14" FontWeight="SemiBold"
                                        Foreground="{StaticResource SidebarHeaderBrush}" VerticalAlignment="Center">
                                 <Run Text="账号与窗口" /><Run Text=" · " /><Run Text="{Binding Entries.Count, Mode=OneWay}" />
@@ -548,7 +570,7 @@
 
                 <!-- Zone B/C continues the same WPF surface; native HWND bounds
                      and the two existing Grid rows are unchanged. -->
-                <Grid Grid.Column="2" Background="{StaticResource UnifiedWorkspaceBrush}">
+                <Grid x:Name="WorkspacePanel" Grid.Column="2" Background="{StaticResource UnifiedWorkspaceBrush}">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="32" />
                         <RowDefinition Height="*" />
@@ -609,7 +631,7 @@
                 </Grid>
             </Grid>
 
-            <Border Grid.Row="2" Background="{StaticResource ChromeSurfaceBrush}"
+            <Border x:Name="StatusBarBorder" Grid.Row="2" Background="{StaticResource ChromeSurfaceBrush}"
                     BorderBrush="#E8ECF2" BorderThickness="0,1,0,0"
                     CornerRadius="0,0,10,10">
                 <Grid Margin="16,0">

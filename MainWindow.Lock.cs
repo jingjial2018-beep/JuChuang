@@ -105,6 +105,7 @@ public partial class MainWindow
 
     private void ShowLockScreen()
     {
+        ExitSidecarVisualMode();
         // HwndHost is a native child HWND. Parking hosted clients alone does
         // not remove its airspace, so it can still cover WPF unlock controls.
         // Hide the host itself before showing the lock surface.

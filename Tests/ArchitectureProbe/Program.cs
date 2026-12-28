@@ -5,6 +5,29 @@ using JuChuang.Services;
 
 var failures = new List<string>();
 
+Run("SidecarDockPolicy docks to left edge, flips right when clipped, and aligns DWM frame", () =>
+{
+    var work = new SidecarDockPolicy.PixelRect(0, 0, 1920, 1040);
+    var client = new SidecarDockPolicy.PixelRect(400, 120, 1300, 820);
+    var docked = SidecarDockPolicy.ComputeDockBounds(client, sidecarWidthPx: 220, gapPx: 6, work, minHeightPx: 360);
+    Assert(docked.Left == 174 && docked.Right == 394 && docked.Top == 120 && docked.Bottom == 820,
+        $"expected left dock (174,120,394,820), got {docked}");
+
+    // Client near left screen edge: flip cleanly to right edge instead of clipping off-screen
+    var leftEdgeClient = new SidecarDockPolicy.PixelRect(20, 100, 920, 800);
+    var flipped = SidecarDockPolicy.ComputeDockBounds(leftEdgeClient, sidecarWidthPx: 220, gapPx: 6, work, minHeightPx: 360);
+    Assert(flipped.Left == 926 && flipped.Right == 1146 && flipped.Top == 100 && flipped.Height == 700,
+        $"expected right-edge flip (926,100,1146,800), got {flipped}");
+
+    // In-place account switch alignment compensates for invisible DWM border insets
+    var targetVisible = new SidecarDockPolicy.PixelRect(400, 120, 1300, 820);
+    var nextWindow = new SidecarDockPolicy.PixelRect(93, 100, 1007, 807); // 7px left/right/bottom DWM border
+    var nextVisible = new SidecarDockPolicy.PixelRect(100, 100, 1000, 800);
+    var aligned = SidecarDockPolicy.ComputeAlignedWindowRect(targetVisible, nextWindow, nextVisible);
+    Assert(aligned.Left == 393 && aligned.Top == 120 && aligned.Right == 1307 && aligned.Bottom == 827,
+        $"expected inset-compensated rect (393,120,1307,827), got {aligned}");
+});
+
 Run("WeChat Qt role geometry distinguishes 100%-DPI chat from login", () =>
 {
     // PR #59 cold-start measurements: the previous 1,000,000-pixel area
