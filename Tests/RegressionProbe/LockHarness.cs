@@ -30,6 +30,7 @@ public partial class MainWindow
     private void DismissAccountToast(ClientWindowEntry entry) { }
     private void TryApplyPendingToastActivation() { }
     private void ShowSelectedEntry() { }
+    private void ExitSidecarVisualMode() { }
     private Task TryScanAndAttachAsync() { ScanEntered.TrySetResult(); return ScanCompletion.Task; }
 }
 
