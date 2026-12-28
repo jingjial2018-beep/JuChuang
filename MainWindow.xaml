@@ -520,6 +520,7 @@
                                 <Ellipse x:Name="CurrentStatusDot" Width="7" Height="7" Visibility="Collapsed" />
                                 <TextBlock x:Name="CurrentStatusText" Text="尚未接入" FontSize="13" Visibility="Collapsed" />
                                 <TextBlock x:Name="LocalDateText" FontSize="13" FontWeight="Normal"
+                                           Foreground="{StaticResource SecondaryTextBrush}"
                                            FontFamily="Microsoft YaHei UI" Visibility="Collapsed" />
                             </StackPanel>
                         </Border>
