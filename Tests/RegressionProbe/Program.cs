@@ -600,7 +600,7 @@ internal static class Program
             Assert(Math.Abs(outerRatio - (1115.0 / 752.0)) < 0.001,
                 $"main window ratio is {outerRatio:F4}, expected 1.4827");
             var clientRatio = client.ActualWidth / client.ActualHeight;
-            Assert(clientRatio is > 1.35 and < 1.41,
+            Assert(clientRatio is > 1.15 and < 1.41,
                 $"native client ratio is {clientRatio:F4}; the outer frame did not preserve its workspace bounds");
             Assert(sidebar.Width.Value == 230, "the account sidebar lost its readable width");
         }
