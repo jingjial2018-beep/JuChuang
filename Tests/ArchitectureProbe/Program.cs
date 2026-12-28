@@ -5,6 +5,25 @@ using JuChuang.Services;
 
 var failures = new List<string>();
 
+Run("ChildEmbedPolicy computes WS_CHILD styles, detach styles, and WM_MOVE lParam accurately", () =>
+{
+    const long topLevel = 0x16CF0000L; // WS_VISIBLE | WS_CLIPSIBLINGS | WS_CLIPCHILDREN | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX
+    var child = ChildEmbedPolicy.CreateChildStyle(new IntPtr(unchecked((nint)topLevel))).ToInt64();
+    Assert((child & 0x40000000L) != 0, "child style must include WS_CHILD");
+    Assert((child & 0x10000000L) != 0, "child style must include WS_VISIBLE");
+    Assert((child & 0x00010000L) != 0, "child style should preserve WS_MAXIMIZEBOX");
+    Assert((child & 0x00C00000L) == 0, "child style must strip WS_CAPTION");
+    Assert((child & 0x00040000L) == 0, "child style must strip WS_THICKFRAME");
+
+    var restored = ChildEmbedPolicy.CreateRestoredTopLevelStyle(new IntPtr(unchecked((nint)topLevel))).ToInt64();
+    Assert((restored & 0x40000000L) == 0, "restored style must clear WS_CHILD");
+    Assert((restored & 0x10000000L) != 0, "restored style must include WS_VISIBLE");
+
+    var packed = ChildEmbedPolicy.PackScreenPoint(320, 180).ToInt64();
+    Assert((packed & 0xFFFF) == 320 && ((packed >> 16) & 0xFFFF) == 180,
+        $"expected packed (320,180), got 0x{packed:X}");
+});
+
 Run("WeChat Qt role geometry distinguishes 100%-DPI chat from login", () =>
 {
     // PR #59 cold-start measurements: the previous 1,000,000-pixel area

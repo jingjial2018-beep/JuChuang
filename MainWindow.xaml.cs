@@ -111,10 +111,15 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         StateChanged += MainWindow_StateChanged;
         Activated += (_, _) =>
         {
+            WindowHost?.NotifyOwnerActivationChanged(true);
             RefreshViewedBadgeEntry();
             TriggerForegroundBadgeCalibration();
         };
-        Deactivated += (_, _) => RefreshViewedBadgeEntry();
+        Deactivated += (_, _) =>
+        {
+            WindowHost?.NotifyOwnerActivationChanged(false);
+            RefreshViewedBadgeEntry();
+        };
         IsVisibleChanged += (_, _) => RefreshViewedBadgeEntry();
         LocationChanged += (_, _) => QueueOverlayBoundsUpdate();
         SizeChanged += (_, _) => QueueOverlayBoundsUpdate();

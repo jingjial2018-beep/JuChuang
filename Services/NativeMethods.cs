@@ -22,6 +22,21 @@ internal static class NativeMethods
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     internal static extern IntPtr SendMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
 
+    [DllImport("user32.dll", SetLastError = true)]
+    internal static extern IntPtr SetParent(IntPtr hWndChild, IntPtr hWndNewParent);
+
+    [DllImport("user32.dll")]
+    internal static extern IntPtr GetParent(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    internal static extern bool IsChild(IntPtr hWndParent, IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    internal static extern bool IsIconic(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    internal static extern bool IsZoomed(IntPtr hWnd);
+
     internal const int GWL_STYLE = -16;
     internal const int GWL_EXSTYLE = -20;
     internal const int GWLP_WNDPROC = -4;
@@ -31,9 +46,19 @@ internal static class NativeMethods
     internal const long WS_VISIBLE = 0x10000000L;
     internal const long WS_MINIMIZE = 0x20000000L;
     internal const long WS_MAXIMIZE = 0x01000000L;
+    internal const long WS_CAPTION = 0x00C00000L;
+    internal const long WS_BORDER = 0x00800000L;
+    internal const long WS_DLGFRAME = 0x00400000L;
+    internal const long WS_SYSMENU = 0x00080000L;
+    internal const long WS_THICKFRAME = 0x00040000L;
+    internal const long WS_MINIMIZEBOX = 0x00020000L;
     internal const long WS_MAXIMIZEBOX = 0x00010000L;
     internal const long WS_CLIPCHILDREN = 0x02000000L;
     internal const long WS_CLIPSIBLINGS = 0x04000000L;
+    internal const long WS_EX_DLGMODALFRAME = 0x00000001L;
+    internal const long WS_EX_WINDOWEDGE = 0x00000100L;
+    internal const long WS_EX_CLIENTEDGE = 0x00000200L;
+    internal const long WS_EX_STATICEDGE = 0x00020000L;
     internal const long WS_EX_APPWINDOW = 0x00040000L;
     internal const long WS_EX_TOOLWINDOW = 0x00000080L;
     internal const long WS_EX_TOPMOST = 0x00000008L;
@@ -68,14 +93,20 @@ internal static class NativeMethods
     internal const int DWMWCP_ROUND = 2;
     internal const int RGN_DIFF = 4;
     internal const int DWMNCRP_USEWINDOWSTYLE = 0;
+    internal const int DWMNCRP_DISABLED = 1;
     internal const int DwmColorDefault = unchecked((int)0xFFFFFFFF);
     // v0.2.1 forced #E1E1E6. Treat that value as a legacy override and return
     // it to DWM's native theme so an already-running client also recovers.
     internal const int LegacyHostedClientChromeColorRef = 0x00E6E1E1;
+    internal const uint WM_MOVE = 0x0003;
+    internal const uint WM_ACTIVATE = 0x0006;
     internal const uint WM_CLOSE = 0x0010;
     internal const uint WM_ACTIVATEAPP = 0x001C;
     internal const uint WM_CANCELMODE = 0x001F;
+    internal const uint WM_NCACTIVATE = 0x0086;
     internal const uint WM_EXITSIZEMOVE = 0x0232;
+    internal const int WA_INACTIVE = 0;
+    internal const int WA_ACTIVE = 1;
     internal const int WM_WTSSESSION_CHANGE = 0x02B1;
     internal const int WM_DPICHANGED = 0x02E0;
     internal const int WTS_SESSION_UNLOCK = 0x8;
