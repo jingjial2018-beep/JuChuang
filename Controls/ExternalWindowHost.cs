@@ -571,9 +571,15 @@ public sealed class ExternalWindowHost : HwndHost
     {
         if (_currentHandle != IntPtr.Zero && !_ownerMinimized
             && _modalDialogSuppressionCount == 0
-            && _hostedWindows.ContainsKey(_currentHandle)
+            && _hostedWindows.TryGetValue(_currentHandle, out var state)
             && NativeMethods.IsWindow(_currentHandle))
         {
+            if (state.IsChildHosted)
+            {
+                NotifyChildActive(_currentHandle, active: true);
+                SyncChildScreenPosition(_currentHandle);
+                return;
+            }
             ActivateHostedWindow(_currentHandle);
         }
     }
@@ -594,6 +600,16 @@ public sealed class ExternalWindowHost : HwndHost
             && _currentHandle != IntPtr.Zero && NativeMethods.IsWindow(_currentHandle)
             && !IsClientHung(_currentHandle, "minimize-restore"))
         {
+            if (_hostedWindows.TryGetValue(_currentHandle, out var restoreState) && restoreState.IsChildHosted)
+            {
+                _lastChildScreenPos.TryRemove(_currentHandle, out _);
+                ResizeCurrentWindow();
+                NativeMethods.ShowWindowAsync(_currentHandle, NativeMethods.SW_SHOW);
+                NotifyChildActive(_currentHandle, active: true);
+                SyncChildScreenPosition(_currentHandle);
+                RestoreOwnedLoginDialog(_currentHandle, "minimize-restore");
+                return;
+            }
             _lastClientClipKey = default;
             ResizeCurrentWindow();
             NativeMethods.ShowWindow(_currentHandle, NativeMethods.SW_SHOW);
@@ -626,6 +642,17 @@ public sealed class ExternalWindowHost : HwndHost
         if (_modalDialogSuppressionCount != 0 || _ownerMinimized
             || _currentHandle == IntPtr.Zero || !NativeMethods.IsWindow(_currentHandle)
             || IsClientHung(_currentHandle, "modal-resume")) return;
+
+        if (_hostedWindows.TryGetValue(_currentHandle, out var resumeState) && resumeState.IsChildHosted)
+        {
+            _lastChildScreenPos.TryRemove(_currentHandle, out _);
+            ResizeCurrentWindow();
+            NativeMethods.ShowWindowAsync(_currentHandle, NativeMethods.SW_SHOW);
+            NotifyChildActive(_currentHandle, active: true);
+            SyncChildScreenPosition(_currentHandle);
+            RestoreOwnedLoginDialog(_currentHandle, "modal-resume");
+            return;
+        }
 
         _lastClientClipKey = default;
         ResizeCurrentWindow();
@@ -1324,8 +1351,10 @@ public sealed class ExternalWindowHost : HwndHost
             || !_hostedWindows.TryGetValue(handle, out var state)) return false;
         if (state.IsChildHosted)
         {
-            if (NativeMethods.GetParent(handle) != _hostHandle) return false;
-            return active ? !IsParkedOffScreen(handle) : IsParkedOffScreen(handle);
+            // Child positioning and parking use SWP_ASYNCWINDOWPOS to prevent cross-process
+            // message-loop deadlocks, so immediate synchronous GetWindowRect checks would
+            // race with the client thread. Confirmed SetParent ownership is the invariant.
+            return NativeMethods.GetParent(handle) == _hostHandle;
         }
         if (!NativeMethods.IsWindowVisible(handle)
             || !HasExpectedOwnership(handle, active, state)
@@ -1746,7 +1775,10 @@ public sealed class ExternalWindowHost : HwndHost
 
     private static bool IsParkedOffScreen(IntPtr handle)
     {
-        return NativeMethods.GetWindowRect(handle, out var rect) && rect.Left <= -32000 && rect.Top <= -32000;
+        // WS_CHILD windows parked at client (-32000, -32000) report screen coordinates of
+        // (hostOrigin.X - 32000, hostOrigin.Y - 32000), which can exceed -32000 on positive
+        // monitor coordinates. Use -16000 as the off-screen threshold for both child and top-level.
+        return NativeMethods.GetWindowRect(handle, out var rect) && rect.Left <= -16000 && rect.Top <= -16000;
     }
 
     // 计算顶层窗口四周不可见的 DWM 缩放边框宽度（Extended Frame Bounds 与窗口矩形之差）。
