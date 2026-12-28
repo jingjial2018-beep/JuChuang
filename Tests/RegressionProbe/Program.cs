@@ -313,7 +313,8 @@ internal static class Program
             var foreground = NativeMethods.GetForegroundWindow();
             Assert(host.AttachWindow(hwnd, false), "background attach failed");
             Assert(NativeMethods.GetForegroundWindow() == foreground, "background attach stole foreground");
-            Assert(NativeMethods.GetWindow(hwnd, NativeMethods.GW_OWNER) == source.Handle, "manager owner missing");
+            Assert(NativeMethods.GetWindow(hwnd, NativeMethods.GW_OWNER) == source.Handle
+                || NativeMethods.IsChild(source.Handle, hwnd), "manager owner/parent missing");
             Assert(!ClientWindowDiscovery.FindClientWindows(fixture.Id).Any(c => c.Handle == hwnd), "ordinary discovery admitted owned window");
             Assert(Find(known, source.Handle), "verified managed primary excluded");
             Assert(Find(known, source.Handle), "managed primary lost on subsequent scan");
@@ -321,7 +322,7 @@ internal static class Program
             Assert(!Find(new(), source.Handle), "unregistered owned popup accepted");
             Assert(!Find(new() { [hwnd] = new(fixture.Id, start + 1) }, source.Handle), "stale process start accepted");
             Assert(!Find(new() { [hwnd] = new(fixture.Id + 1, start) }, source.Handle), "wrong PID accepted");
-            host.ForgetWindow(hwnd);
+            host.DetachWindow(hwnd, bringToFront: false);
             NativeMethods.SetWindowLongPtr(hwnd, NativeMethods.GWLP_HWNDPARENT, IntPtr.Zero);
             NativeMethods.ShowWindow(hwnd, 7); // SW_SHOWMINNOACTIVE: minimize the fixture only.
             var minimizedForeground = NativeMethods.GetForegroundWindow();
@@ -331,7 +332,7 @@ internal static class Program
             var afterMinimizedAttach = NativeMethods.GetForegroundWindow();
             Assert(afterMinimizedAttach == minimizedForeground,
                 $"minimized attach changed foreground: before=0x{minimizedForeground:X}, after=0x{afterMinimizedAttach:X}, fixture=0x{hwnd:X}, manager=0x{source.Handle:X}");
-            host.ForgetWindow(hwnd);
+            host.DetachWindow(hwnd, bringToFront: false);
 
             bool Find(Dictionary<IntPtr, ClientWindowDiscovery.ManagedWindowIdentity> identities, IntPtr owner)
                 => ClientWindowDiscovery.FindClientWindows(fixture.Id, owner, identities).Any(c => c.Handle == hwnd);

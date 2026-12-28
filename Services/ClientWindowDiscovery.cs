@@ -165,6 +165,67 @@ public static class ClientWindowDiscovery
             return true;
         }, IntPtr.Zero);
 
+        // True SetParent + WS_CHILD hosted clients are no longer enumerated by top-level EnumWindows.
+        // Re-verify already-managed child windows under the manager's HWND so 5s background scans
+        // keep tracking them without false disconnects (while enforcing PID + start-time identity).
+        if (managedWindows is not null && managedWindows.Count > 0
+            && (managerOwner != IntPtr.Zero || secondaryManagerOwner != IntPtr.Zero))
+        {
+            var seen = new HashSet<IntPtr>(candidates.Select(c => c.Handle));
+            foreach (var (handle, identity) in managedWindows)
+            {
+                if (handle == IntPtr.Zero || seen.Contains(handle) || !NativeMethods.IsWindow(handle)) continue;
+                var isHostedChild = (managerOwner != IntPtr.Zero && NativeMethods.IsChild(managerOwner, handle))
+                    || (secondaryManagerOwner != IntPtr.Zero && NativeMethods.IsChild(secondaryManagerOwner, handle));
+                if (!isHostedChild) continue;
+                try
+                {
+                    NativeMethods.GetWindowThreadProcessId(handle, out var rawProcessId);
+                    var processId = unchecked((int)rawProcessId);
+                    if (processId <= 0 || processId == ownProcessId || processId != identity.ProcessId) continue;
+                    if (!NativeMethods.GetWindowRect(handle, out var rect)) continue;
+                    if (!perScanProcesses.TryGetValue(processId, out var procInfo))
+                    {
+                        procInfo = TryGetProcessIdentityWithPath(processId);
+                        perScanProcesses[processId] = procInfo;
+                    }
+                    var (processName, processStartUtcTicks, executablePath) = procInfo;
+                    if (processStartUtcTicks != identity.ProcessStartUtcTicks) continue;
+                    var title = NativeMethods.ReadWindowTitle(handle);
+                    var processLooksLikeWhatsApp = IsWhatsAppProcessName(processName);
+                    if (string.IsNullOrWhiteSpace(title) && !processLooksLikeWhatsApp) continue;
+                    var windowClass = NativeMethods.ReadWindowClass(handle);
+                    var isForcedSelfTestTarget = selfTestTargetProcessId == processId
+                        && title.Equals("聚窗窗口托管测试", StringComparison.Ordinal)
+                        && windowClass.Contains("HwndWrapper", StringComparison.OrdinalIgnoreCase);
+                    var kind = default(ClientKind);
+                    if (!isForcedSelfTestTarget && !TryGetKind(processName, title, windowClass, out kind)) continue;
+                    if (isForcedSelfTestTarget) kind = ClientKind.WeChat;
+                    var role = ResolveWindowRole(kind, title, windowClass, rect.Width, rect.Height,
+                        NativeMethods.GetDpiForWindow(handle));
+                    if (identity.Role != ClientWindowRole.Unknown
+                        && (rect.Width < 280 || rect.Height < 200) && role != ClientWindowRole.Login)
+                        role = identity.Role;
+                    candidates.Add(new WindowCandidate(
+                        handle,
+                        processId,
+                        processName,
+                        title.Trim(),
+                        windowClass,
+                        kind,
+                        role,
+                        (long)rect.Width * rect.Height,
+                        TryReadClientVersion(processId, kind, processStartUtcTicks, executablePath),
+                        processStartUtcTicks));
+                    seen.Add(handle);
+                }
+                catch
+                {
+                    // Ignore transiently closing child window.
+                }
+            }
+        }
+
         var uniqueCandidates = candidates
             .GroupBy(candidate => candidate.Handle)
             .Select(group => group.First());
