@@ -45,6 +45,7 @@ public sealed class ExternalWindowHost : HwndHost
     private IntPtr _taskbarAnchorHandle;
     private IntPtr _holePunchOwnerTarget;
     private (int OwnerW, int OwnerH, int HoleL, int HoleT, int HoleR, int HoleB, bool Maximized, uint Dpi) _lastOwnerHoleKey;
+    private (int HostW, int HostH, uint Dpi) _lastChildHostClipKey;
     private (IntPtr Handle, int ClientW, int ClientH, HostInsets Insets) _lastClientClipKey;
     private readonly ConcurrentDictionary<IntPtr, (int X, int Y)> _lastChildScreenPos = [];
     private int _trailingTimerQueued;
@@ -64,6 +65,65 @@ public sealed class ExternalWindowHost : HwndHost
         NativeMethods.PostMessage(handle, NativeMethods.WM_NCACTIVATE, new IntPtr(active ? 1 : 0), IntPtr.Zero);
         NativeMethods.PostMessage(handle, NativeMethods.WM_ACTIVATE,
             new IntPtr(active ? NativeMethods.WA_ACTIVE : NativeMethods.WA_INACTIVE), IntPtr.Zero);
+    }
+
+    private void ScheduleChildActiveReinforcement(IntPtr handle)
+    {
+        _ = ReinforceChildActiveAsync(handle);
+    }
+
+    private async Task ReinforceChildActiveAsync(IntPtr handle)
+    {
+        try
+        {
+            await Task.Delay(80);
+            if (Dispatcher.HasShutdownStarted || Dispatcher.HasShutdownFinished) return;
+            await Dispatcher.InvokeAsync(() =>
+            {
+                if (_currentHandle != handle || _ownerMinimized || _modalDialogSuppressionCount != 0
+                    || !IsManagerContextForeground)
+                    return;
+                NotifyChildActive(handle, active: true);
+                SyncChildScreenPosition(handle);
+            }, DispatcherPriority.Background);
+        }
+        catch
+        {
+            // Ignore shutdown races.
+        }
+    }
+
+    private int ApplyChildHostRoundedClip(NativeMethods.RECT hostRect)
+    {
+        if (_hostHandle == IntPtr.Zero || hostRect.Width <= 0 || hostRect.Height <= 0) return 0;
+        var dpi = NativeMethods.GetDpiForWindow(_hostHandle);
+        var scale = dpi > 0 ? dpi / 96.0 : 1.0;
+        var borderPx = Math.Max(1, (int)Math.Round(1.0 * scale));
+        var key = (hostRect.Width, hostRect.Height, dpi);
+        if (key == _lastChildHostClipKey) return borderPx;
+
+        // Inset the Win32 child host by the 1-DIP WPF HolePunchFrameBorder stroke and apply
+        // a matching 7-DIP inner rounded region so the native WS_CHILD window stays cleanly
+        // inside the anti-aliased WPF rounded frame without any hole-punching.
+        var innerL = Math.Min(hostRect.Width - 1, borderPx);
+        var innerT = Math.Min(hostRect.Height - 1, borderPx);
+        var innerR = Math.Max(innerL + 1, hostRect.Width - borderPx);
+        var innerB = Math.Max(innerT + 1, hostRect.Height - borderPx);
+        var innerDiameter = Math.Max(2, (int)Math.Round(14.0 * scale));
+        var rgn = NativeMethods.CreateRoundRectRgn(
+            innerL, innerT, innerR + 1, innerB + 1, innerDiameter, innerDiameter);
+        if (rgn != IntPtr.Zero)
+        {
+            if (NativeMethods.SetWindowRgn(_hostHandle, rgn, true))
+            {
+                _lastChildHostClipKey = key;
+            }
+            else
+            {
+                NativeMethods.DeleteObject(rgn);
+            }
+        }
+        return borderPx;
     }
 
     public void NotifyOwnerActivationChanged(bool active)
@@ -448,6 +508,7 @@ public sealed class ExternalWindowHost : HwndHost
                 NativeMethods.ShowWindowAsync(handle, NativeMethods.SW_SHOW);
                 NotifyChildActive(handle, active: true);
                 SyncChildScreenPosition(handle);
+                ScheduleChildActiveReinforcement(handle);
                 RestoreOwnedLoginDialog(handle);
             }
             return NativeMethods.IsWindow(handle) && NativeMethods.GetParent(handle) == _hostHandle;
@@ -883,10 +944,13 @@ public sealed class ExternalWindowHost : HwndHost
             {
                 NativeMethods.ShowWindowAsync(_currentHandle, NativeMethods.SW_RESTORE);
             }
-            var childW = state.CenterInHost ? Math.Max(1, Math.Min(state.Rect.Width, hostRect.Width)) : Math.Max(1, hostRect.Width);
-            var childH = state.CenterInHost ? Math.Max(1, Math.Min(state.Rect.Height, hostRect.Height)) : Math.Max(1, hostRect.Height);
-            var childX = state.CenterInHost ? Math.Max(0, (hostRect.Width - childW) / 2) : 0;
-            var childY = state.CenterInHost ? Math.Max(0, (hostRect.Height - childH) / 2) : 0;
+            var borderPx = ApplyChildHostRoundedClip(hostRect);
+            var innerW = Math.Max(1, hostRect.Width - borderPx * 2);
+            var innerH = Math.Max(1, hostRect.Height - borderPx * 2);
+            var childW = state.CenterInHost ? Math.Max(1, Math.Min(state.Rect.Width, innerW)) : innerW;
+            var childH = state.CenterInHost ? Math.Max(1, Math.Min(state.Rect.Height, innerH)) : innerH;
+            var childX = state.CenterInHost ? borderPx + Math.Max(0, (innerW - childW) / 2) : borderPx;
+            var childY = state.CenterInHost ? borderPx + Math.Max(0, (innerH - childH) / 2) : borderPx;
             // Pure async SetWindowPos without SWP_FRAMECHANGED prevents cross-process
             // SetParent resize deadlocks with WeChat Qt / Electron message loops.
             NativeMethods.SetWindowPos(
