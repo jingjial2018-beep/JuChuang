@@ -450,20 +450,6 @@ public sealed class ExternalWindowHost : HwndHost
             }
             return NativeMethods.IsWindow(handle) && NativeMethods.GetParent(handle) == _hostHandle;
         }
-        if (_hostedWindows.TryGetValue(handle, out var refreshState) && refreshState.IsChildHosted)
-        {
-            if (!_ownerMinimized && _modalDialogSuppressionCount == 0)
-            {
-                if (!skipResizeAndShow)
-                {
-                    ResizeCurrentWindow();
-                    NativeMethods.ShowWindowAsync(handle, NativeMethods.SW_SHOW);
-                }
-                NotifyChildActive(handle, active: true);
-                SyncChildScreenPosition(handle);
-            }
-            return NativeMethods.IsWindow(handle) && NativeMethods.GetParent(handle) == _hostHandle;
-        }
         if (!_ownerMinimized && _modalDialogSuppressionCount == 0)
         {
             _lastClientClipKey = default;
