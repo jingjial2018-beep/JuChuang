@@ -40,6 +40,12 @@ public partial class MainWindow
         EnsureMainWindowTaskbarButton();
         ApplyJNestTaskbarIcon();
         var handle = new WindowInteropHelper(this).Handle;
+        var cornerPreference = NativeMethods.DWMWCP_ROUND;
+        NativeMethods.DwmSetWindowAttribute(
+            handle,
+            NativeMethods.DWMWA_WINDOW_CORNER_PREFERENCE,
+            ref cornerPreference,
+            sizeof(int));
         _windowSource = HwndSource.FromHwnd(handle);
         if (_windowSource is not null)
         {

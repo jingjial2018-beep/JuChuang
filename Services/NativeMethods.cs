@@ -16,8 +16,14 @@ internal static class NativeMethods
         uint eventTime);
 
     internal const uint WM_SETICON = 0x0080;
+    internal const uint WM_NCLBUTTONDOWN = 0x00A1;
+    internal const int HTCAPTION = 2;
+    internal const uint EVENT_OBJECT_HIDE = 0x8003;
     internal const int ICON_SMALL = 0;
     internal const int ICON_BIG = 1;
+
+    [DllImport("user32.dll")]
+    internal static extern bool ReleaseCapture();
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     internal static extern IntPtr SendMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);

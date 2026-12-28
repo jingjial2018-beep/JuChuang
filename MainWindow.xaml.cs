@@ -123,6 +123,30 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         IsVisibleChanged += (_, _) => RefreshViewedBadgeEntry();
         LocationChanged += (_, _) => QueueOverlayBoundsUpdate();
         SizeChanged += (_, _) => QueueOverlayBoundsUpdate();
+        WindowHost.ChildRequestedMinimize += MinimizeManagerWindow;
+        WindowHost.ChildRequestedMaximizeToggle += ToggleMaximize;
+        WindowHost.ChildRequestedClose += HideToTray;
+        WindowHost.ChildRequestedDragMove += BeginWindowDragMove;
+    }
+
+    private void BeginWindowDragMove()
+    {
+        if (IsJNestProtected || _isClosing || WindowState == WindowState.Minimized) return;
+        var hwnd = new WindowInteropHelper(this).Handle;
+        if (hwnd == IntPtr.Zero) return;
+        _isTitleBarInteraction = true;
+        try
+        {
+            NativeMethods.ReleaseCapture();
+            NativeMethods.SendMessage(hwnd, NativeMethods.WM_NCLBUTTONDOWN,
+                new IntPtr(NativeMethods.HTCAPTION), IntPtr.Zero);
+        }
+        catch { /* Ignore drag interruptions */ }
+        finally
+        {
+            _isTitleBarInteraction = false;
+            QueueOverlayBoundsUpdate();
+        }
     }
 
     private readonly DispatcherTimer _statusResetTimer = new() { Interval = TimeSpan.FromSeconds(3) };
@@ -359,17 +383,11 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         IsSidebarCollapsed = collapsed;
         SidebarWeChatVersionFooter.Visibility = collapsed ? Visibility.Collapsed : Visibility.Visible;
         SidebarColumn.Width = new GridLength(collapsed ? 64 : 230);
-        // Expanded avatar center: 42 DIP. Collapsed rail center: 32 DIP.
-        // Keep the 30-DIP logo centered on the visible avatar column.
-        BrandHeaderPanel.Margin = new Thickness(collapsed ? 17 : 27, 0, 0, 0);
-        SidebarHeading.Visibility = collapsed ? Visibility.Collapsed : Visibility.Visible;
-        // No tooltip: it could overflow the window when the sidebar is collapsed.
-        SidebarToggleButton.HorizontalAlignment = collapsed ? HorizontalAlignment.Center : HorizontalAlignment.Right;
-        SidebarToggleButton.Margin = collapsed ? new Thickness(0) : new Thickness(0, 0, 10, 0);
-        // Frame sizing for a collapse lives in AdjustFrameForSidebar (toggle
-        // path only); this method stays frame-neutral so maximize/restore
-        // never resize the window. The overlay reflow below repositions the
-        // client into the resized workspace.
+        BrandHeaderPanel.Visibility = collapsed ? Visibility.Collapsed : Visibility.Visible;
+        MainMenuButton.Visibility = collapsed ? Visibility.Collapsed : Visibility.Visible;
+        SidebarHeading.Visibility = Visibility.Collapsed;
+        SidebarHeaderActions.HorizontalAlignment = collapsed ? HorizontalAlignment.Center : HorizontalAlignment.Right;
+        SidebarHeaderActions.Margin = collapsed ? new Thickness(0) : new Thickness(0, 0, 10, 0);
         QueueOverlayBoundsUpdate();
     }
 
@@ -2101,18 +2119,11 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
     private void OpenMainMenu_Click(object sender, RoutedEventArgs e)
     {
-        // Both horizontal coordinates are relative to the close button,
-        // whose right edge tracks the main window's right edge.
-        MainMenuPopup.PlacementTarget = CloseWindowButton;
-        MainMenuPopup.Placement = PlacementMode.Custom;
-        MainMenuPopup.CustomPopupPlacementCallback = (popupSize, targetSize, offset) =>
-        [
-            new CustomPopupPlacement(
-                new Point(targetSize.Width - popupSize.Width - 8, targetSize.Height + 4),
-                PopupPrimaryAxis.Horizontal)
-        ];
+        MainMenuPopup.PlacementTarget = MainMenuButton;
+        MainMenuPopup.Placement = PlacementMode.Bottom;
+        MainMenuPopup.CustomPopupPlacementCallback = null;
         MainMenuPopup.HorizontalOffset = 0;
-        MainMenuPopup.VerticalOffset = 0;
+        MainMenuPopup.VerticalOffset = 4;
         MainMenuPopup.IsOpen = true;
     }
 

@@ -45,10 +45,15 @@ public sealed class ExternalWindowHost : HwndHost
     private IntPtr _taskbarAnchorHandle;
     private IntPtr _holePunchOwnerTarget;
     private (int OwnerW, int OwnerH, int HoleL, int HoleT, int HoleR, int HoleB, bool Maximized, uint Dpi) _lastOwnerHoleKey;
-    private (int HostW, int HostH, uint Dpi) _lastChildHostClipKey;
     private (IntPtr Handle, int ClientW, int ClientH, HostInsets Insets) _lastClientClipKey;
     private readonly ConcurrentDictionary<IntPtr, (int X, int Y)> _lastChildScreenPos = [];
     private int _trailingTimerQueued;
+    private long _lastChildControlSyncTicks;
+
+    public event Action? ChildRequestedMinimize;
+    public event Action? ChildRequestedMaximizeToggle;
+    public event Action? ChildRequestedClose;
+    public event Action? ChildRequestedDragMove;
 
     private static bool TryEnableDwmNcDisabled(IntPtr hwnd, bool disable)
     {
@@ -93,37 +98,46 @@ public sealed class ExternalWindowHost : HwndHost
         }
     }
 
-    private int ApplyChildHostRoundedClip(NativeMethods.RECT hostRect)
+    private bool HandleChildTitleBarControlAction(IntPtr handle)
     {
-        if (_hostHandle == IntPtr.Zero || hostRect.Width <= 0 || hostRect.Height <= 0) return 0;
-        var dpi = NativeMethods.GetDpiForWindow(_hostHandle);
-        var scale = dpi > 0 ? dpi / 96.0 : 1.0;
-        var borderPx = Math.Max(1, (int)Math.Round(1.0 * scale));
-        var key = (hostRect.Width, hostRect.Height, dpi);
-        if (key == _lastChildHostClipKey) return borderPx;
+        if (handle == IntPtr.Zero || handle != _currentHandle
+            || _ownerMinimized || _modalDialogSuppressionCount != 0
+            || !_hostedWindows.TryGetValue(handle, out var state) || !state.IsChildHosted
+            || !NativeMethods.IsWindow(handle))
+            return false;
 
-        // Inset the Win32 child host by the 1-DIP WPF HolePunchFrameBorder stroke and apply
-        // a matching 7-DIP inner rounded region so the native WS_CHILD window stays cleanly
-        // inside the anti-aliased WPF rounded frame without any hole-punching.
-        var innerL = Math.Min(hostRect.Width - 1, borderPx);
-        var innerT = Math.Min(hostRect.Height - 1, borderPx);
-        var innerR = Math.Max(innerL + 1, hostRect.Width - borderPx);
-        var innerB = Math.Max(innerT + 1, hostRect.Height - borderPx);
-        var innerDiameter = Math.Max(2, (int)Math.Round(14.0 * scale));
-        var rgn = NativeMethods.CreateRoundRectRgn(
-            innerL, innerT, innerR + 1, innerB + 1, innerDiameter, innerDiameter);
-        if (rgn != IntPtr.Zero)
+        var now = Environment.TickCount64;
+        if (NativeMethods.IsIconic(handle))
         {
-            if (NativeMethods.SetWindowRgn(_hostHandle, rgn, true))
+            NativeMethods.ShowWindowAsync(handle, NativeMethods.SW_RESTORE);
+            if (now - _lastChildControlSyncTicks >= 350)
             {
-                _lastChildHostClipKey = key;
+                _lastChildControlSyncTicks = now;
+                ChildRequestedMinimize?.Invoke();
             }
-            else
-            {
-                NativeMethods.DeleteObject(rgn);
-            }
+            return true;
         }
-        return borderPx;
+        if (NativeMethods.IsZoomed(handle))
+        {
+            NativeMethods.ShowWindowAsync(handle, NativeMethods.SW_RESTORE);
+            if (now - _lastChildControlSyncTicks >= 350)
+            {
+                _lastChildControlSyncTicks = now;
+                ChildRequestedMaximizeToggle?.Invoke();
+            }
+            return true;
+        }
+        if (!NativeMethods.IsWindowVisible(handle))
+        {
+            NativeMethods.ShowWindowAsync(handle, NativeMethods.SW_SHOW);
+            if (now - _lastChildControlSyncTicks >= 350)
+            {
+                _lastChildControlSyncTicks = now;
+                ChildRequestedClose?.Invoke();
+            }
+            return true;
+        }
+        return false;
     }
 
     public void NotifyOwnerActivationChanged(bool active)
@@ -944,13 +958,10 @@ public sealed class ExternalWindowHost : HwndHost
             {
                 NativeMethods.ShowWindowAsync(_currentHandle, NativeMethods.SW_RESTORE);
             }
-            var borderPx = ApplyChildHostRoundedClip(hostRect);
-            var innerW = Math.Max(1, hostRect.Width - borderPx * 2);
-            var innerH = Math.Max(1, hostRect.Height - borderPx * 2);
-            var childW = state.CenterInHost ? Math.Max(1, Math.Min(state.Rect.Width, innerW)) : innerW;
-            var childH = state.CenterInHost ? Math.Max(1, Math.Min(state.Rect.Height, innerH)) : innerH;
-            var childX = state.CenterInHost ? borderPx + Math.Max(0, (innerW - childW) / 2) : borderPx;
-            var childY = state.CenterInHost ? borderPx + Math.Max(0, (innerH - childH) / 2) : borderPx;
+            var childW = state.CenterInHost ? Math.Max(1, Math.Min(state.Rect.Width, hostRect.Width)) : Math.Max(1, hostRect.Width);
+            var childH = state.CenterInHost ? Math.Max(1, Math.Min(state.Rect.Height, hostRect.Height)) : Math.Max(1, hostRect.Height);
+            var childX = state.CenterInHost ? Math.Max(0, (hostRect.Width - childW) / 2) : 0;
+            var childY = state.CenterInHost ? Math.Max(0, (hostRect.Height - childH) / 2) : 0;
             // Pure async SetWindowPos without SWP_FRAMECHANGED prevents cross-process
             // SetParent resize deadlocks with WeChat Qt / Electron message loops.
             NativeMethods.SetWindowPos(
@@ -1270,6 +1281,10 @@ public sealed class ExternalWindowHost : HwndHost
             {
                 NativeMethods.SetParent(handle, _hostHandle);
             }
+            if (HandleChildTitleBarControlAction(handle))
+            {
+                return;
+            }
             if (!NativeMethods.IsWindowVisible(handle))
                 NativeMethods.ShowWindowAsync(handle, NativeMethods.SW_SHOW);
             ResizeCurrentWindow();
@@ -1488,7 +1503,7 @@ public sealed class ExternalWindowHost : HwndHost
         _locationHook = NativeMethods.SetWinEventHook(NativeMethods.EVENT_OBJECT_LOCATIONCHANGE,
             NativeMethods.EVENT_OBJECT_LOCATIONCHANGE, IntPtr.Zero, _winEventCallback, 0, 0,
             NativeMethods.WINEVENT_OUTOFCONTEXT | NativeMethods.WINEVENT_SKIPOWNPROCESS);
-        _dialogShowHook = NativeMethods.SetWinEventHook(NativeMethods.EVENT_OBJECT_SHOW, NativeMethods.EVENT_OBJECT_SHOW,
+        _dialogShowHook = NativeMethods.SetWinEventHook(NativeMethods.EVENT_OBJECT_SHOW, NativeMethods.EVENT_OBJECT_HIDE,
             IntPtr.Zero, _winEventCallback, 0, 0,
             NativeMethods.WINEVENT_OUTOFCONTEXT | NativeMethods.WINEVENT_SKIPOWNPROCESS);
         PopupTrace(() => $"wechat-popup-hook-installed handle={_dialogShowHook} valid={_dialogShowHook != IntPtr.Zero} lastError={System.Runtime.InteropServices.Marshal.GetLastWin32Error()}");
@@ -1526,6 +1541,18 @@ public sealed class ExternalWindowHost : HwndHost
                     new Action(() => SuppressBackgroundDialogShow(window)));
             return;
         }
+        if (eventType == NativeMethods.EVENT_OBJECT_HIDE)
+        {
+            if (objectId == NativeMethods.OBJID_WINDOW && childId == NativeMethods.CHILDID_SELF
+                && window == _currentHandle
+                && _hostedWindows.TryGetValue(window, out var hiddenState) && hiddenState.IsChildHosted
+                && !Dispatcher.HasShutdownStarted && !Dispatcher.HasShutdownFinished)
+            {
+                _ = Dispatcher.BeginInvoke(DispatcherPriority.Send,
+                    new Action(() => HandleChildTitleBarControlAction(window)));
+            }
+            return;
+        }
         if (!_hostedWindows.ContainsKey(window)) return;
         if (eventType == NativeMethods.EVENT_OBJECT_LOCATIONCHANGE
             && (objectId != NativeMethods.OBJID_WINDOW || childId != NativeMethods.CHILDID_SELF))
@@ -1536,6 +1563,13 @@ public sealed class ExternalWindowHost : HwndHost
         {
             NativeMethods.PostMessage(window, NativeMethods.WM_CANCELMODE, IntPtr.Zero, IntPtr.Zero);
             NativeMethods.PostMessage(window, NativeMethods.WM_EXITSIZEMOVE, IntPtr.Zero, IntPtr.Zero);
+            if (_hostedWindows.TryGetValue(window, out var dragState) && dragState.IsChildHosted
+                && window == _currentHandle
+                && !Dispatcher.HasShutdownStarted && !Dispatcher.HasShutdownFinished)
+            {
+                _ = Dispatcher.BeginInvoke(DispatcherPriority.Send,
+                    new Action(() => ChildRequestedDragMove?.Invoke()));
+            }
         }
 
         // EVENT_OBJECT_LOCATIONCHANGE 是全局高频事件，客户端窗口内部的控件动画、
