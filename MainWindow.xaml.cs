@@ -442,8 +442,8 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     {
         if (WindowState == WindowState.Maximized)
         {
-            RootChromeBorder.Padding = new Thickness(7);
-            MaximizedOutlineBorder.BorderThickness = new Thickness(0, 1, 0, 0);
+            RootChromeBorder.Padding = SystemParameters.WindowResizeBorderThickness;
+            MaximizedOutlineBorder.BorderThickness = new Thickness(0);
             if (!_wasMaximized)
                 _sidebarCollapsedBeforeMaximize = IsSidebarCollapsed;
             _wasMaximized = true;
