@@ -255,6 +255,13 @@ public partial class MainWindow
             _taskbarAnchor.WindowState = WindowState.Minimized;
             return;
         }
+        var hwnd = new WindowInteropHelper(this).Handle;
+        if (hwnd != IntPtr.Zero && IsVisible)
+        {
+            NativeMethods.PostMessage(hwnd, NativeMethods.WM_SYSCOMMAND,
+                new IntPtr(NativeMethods.SC_MINIMIZE), IntPtr.Zero);
+            return;
+        }
         WindowState = WindowState.Minimized;
     }
 

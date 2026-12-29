@@ -144,19 +144,29 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             && WindowHost.Visibility == Visibility.Visible
             && EmptyState.Visibility != Visibility.Visible
             && GetTopmostHostedModal() is null;
+        var showGlyphs = SelectedEntry?.Kind == ClientKind.WhatsApp;
         if (!shouldShow)
         {
-            _captionOverlay?.SyncToHost(ClientArea, visible: false);
+            _captionOverlay?.SyncToHost(ClientArea, visible: false, isPinned: Topmost, showGlyphs: showGlyphs);
             return;
         }
         if (_captionOverlay is null)
         {
             _captionOverlay = new CaptionOverlayWindow { Owner = this };
+            _captionOverlay.PinToggleRequested += ToggleTopmost;
             _captionOverlay.MinimizeRequested += MinimizeManagerWindow;
             _captionOverlay.MaximizeToggleRequested += ToggleMaximize;
             _captionOverlay.CloseRequested += HideToTray;
         }
-        _captionOverlay.SyncToHost(ClientArea, visible: true);
+        _captionOverlay.Topmost = Topmost;
+        _captionOverlay.SyncToHost(ClientArea, visible: true, isPinned: Topmost, showGlyphs: showGlyphs);
+    }
+
+    private void ToggleTopmost()
+    {
+        Topmost = !Topmost;
+        if (_captionOverlay is not null) _captionOverlay.Topmost = Topmost;
+        SyncCaptionOverlay();
     }
 
     private void CloseCaptionOverlay()
@@ -398,8 +408,9 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         if (WindowState != WindowState.Normal) return;
         if (collapsing)
         {
-            var targetWidth = Math.Round(Height * 1.50) + 64;
-            var newWidth = Math.Min(Width, Math.Max(MinWidth, targetWidth));
+            // Keep the hosted WeChat width (895 DIP) unchanged when collapsing the 220 DIP
+            // sidebar to the 64 DIP rail (156 DIP delta) so the frame narrows naturally.
+            var newWidth = Math.Max(MinWidth, Width - 156);
             if (newWidth >= Width) { _collapsedAppliedWidth = 0; return; }
             _collapseRestoreWidth = Width;
             _collapseRestoreLeft = Left;
@@ -2173,14 +2184,15 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
     private void OpenMainMenu_Click(object sender, RoutedEventArgs e)
     {
-        // Anchor inside the left sidebar (12 DIP from the left window edge) so the
-        // menu opens cleanly downward inside the JNest frame and never overflows left.
+        // Flush-align the 200-DIP menu centered inside the 220-DIP sidebar (10 DIP inset
+        // from both the left window edge and the sidebar divider). BrandHeaderPanel has
+        // Margin.Left=18, so x=-8 lands cleanly at 10 DIP from the left edge.
         MainMenuPopup.PlacementTarget = BrandHeaderPanel;
         MainMenuPopup.Placement = PlacementMode.Custom;
         MainMenuPopup.CustomPopupPlacementCallback = (popupSize, targetSize, offset) =>
         [
             new CustomPopupPlacement(
-                new Point(-6, targetSize.Height + 12),
+                new Point(-8, targetSize.Height + 12),
                 PopupPrimaryAxis.Horizontal)
         ];
         MainMenuPopup.HorizontalOffset = 0;
@@ -3065,7 +3077,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     private void HideToTray()
     {
         if (_isClosing || _allExitInProgress || _clientExitInProgress) return;
-        _captionOverlay?.SyncToHost(ClientArea, visible: false);
+        _captionOverlay?.SyncToHost(ClientArea, visible: false, isPinned: Topmost, showGlyphs: false);
         WindowHost.HandleOwnerWindowStateChanged(true);
         _clockTimer.Stop();
         if (_taskbarAnchor is not null)
@@ -3080,7 +3092,18 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     private void Close_Click(object sender, RoutedEventArgs e) => Close();
 
     private void ToggleMaximize()
-        => WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
+    {
+        var hwnd = new WindowInteropHelper(this).Handle;
+        if (hwnd != IntPtr.Zero && IsVisible)
+        {
+            var cmd = WindowState == WindowState.Maximized
+                ? NativeMethods.SC_RESTORE
+                : NativeMethods.SC_MAXIMIZE;
+            NativeMethods.PostMessage(hwnd, NativeMethods.WM_SYSCOMMAND, new IntPtr(cmd), IntPtr.Zero);
+            return;
+        }
+        WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
+    }
 
     private void OnPropertyChanged([CallerMemberName] string? propertyName = null)
         => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(propertyName));

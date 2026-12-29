@@ -617,10 +617,10 @@ internal static class Program
             var sidebar = (System.Windows.Controls.ColumnDefinition)Field(window, "SidebarColumn")!;
             Call(window, "SidebarToggle_Click", window, new RoutedEventArgs());
             Assert(sidebar.Width.Value == 64, "sidebar did not collapse to the 64 DIP rail");
-            // Full-height client is 700; at the 1.50 target the client is 1050 wide,
-            // so the collapsed frame is 1050 + 64 = 1114.
-            Assert(window.Width == 1114,
-                $"collapsed frame width is {window.Width}, expected 1114 DIP (client 1050x700 at 1.50)");
+            // Collapsing 220 -> 64 narrows the outer frame by 156 DIP (1115 -> 959)
+            // so the hosted WeChat width stays unchanged at 895x700.
+            Assert(window.Width == 959,
+                $"collapsed frame width is {window.Width}, expected 959 DIP (client 895x700 preserved)");
             Call(window, "SidebarToggle_Click", window, new RoutedEventArgs());
             Assert(sidebar.Width.Value == 220, "sidebar did not expand back to 220 DIP");
             Assert(window.Width == 1115,

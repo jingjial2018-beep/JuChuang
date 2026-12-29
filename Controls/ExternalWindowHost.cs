@@ -47,6 +47,7 @@ public sealed class ExternalWindowHost : HwndHost
     private (int OwnerW, int OwnerH, int HoleL, int HoleT, int HoleR, int HoleB, bool Maximized, uint Dpi) _lastOwnerHoleKey;
     private (IntPtr Handle, int ClientW, int ClientH, HostInsets Insets) _lastClientClipKey;
     private readonly ConcurrentDictionary<IntPtr, (int X, int Y)> _lastChildScreenPos = [];
+    private readonly ConcurrentDictionary<IntPtr, byte> _centeredPopups = [];
     private int _trailingTimerQueued;
     private long _lastChildControlSyncTicks;
 
@@ -514,6 +515,7 @@ public sealed class ExternalWindowHost : HwndHost
         var ownerRoot = GetOwnerRoot();
         ParkHostedWindows(exceptHandle: handle);
 
+        var previousCurrent = _currentHandle;
         _currentHandle = handle;
         if (IsClientHung(handle, "show")) return false;
         if (_hostedWindows.TryGetValue(handle, out var showState) && showState.IsChildHosted)
@@ -521,12 +523,19 @@ public sealed class ExternalWindowHost : HwndHost
             RestoreSolidShell();
             if (!_ownerMinimized && _modalDialogSuppressionCount == 0)
             {
-                _lastChildScreenPos.TryRemove(handle, out _);
-                ResizeCurrentWindow();
-                NativeMethods.ShowWindowAsync(handle, NativeMethods.SW_SHOW);
-                NotifyChildActive(handle, active: true);
-                SyncChildScreenPosition(handle, force: true);
-                ScheduleChildActiveReinforcement(handle);
+                var alreadyActiveAndVisible = previousCurrent == handle
+                    && NativeMethods.GetParent(handle) == _hostHandle
+                    && NativeMethods.IsWindowVisible(handle)
+                    && !IsParkedOffScreen(handle);
+                if (!alreadyActiveAndVisible)
+                {
+                    _lastChildScreenPos.TryRemove(handle, out _);
+                    ResizeCurrentWindow();
+                    NativeMethods.ShowWindowAsync(handle, NativeMethods.SW_SHOW);
+                    NotifyChildActive(handle, active: true);
+                    SyncChildScreenPosition(handle, force: true);
+                    ScheduleChildActiveReinforcement(handle);
+                }
                 RestoreOwnedLoginDialog(handle);
             }
             return NativeMethods.IsWindow(handle) && NativeMethods.GetParent(handle) == _hostHandle;
@@ -1315,8 +1324,13 @@ public sealed class ExternalWindowHost : HwndHost
             }
             if (!NativeMethods.IsWindowVisible(handle))
                 NativeMethods.ShowWindowAsync(handle, NativeMethods.SW_SHOW);
-            ResizeCurrentWindow();
-            if (IsManagerContextForeground) NotifyChildActive(handle, active: true);
+            // Only re-issue SetWindowPos when the child actually drifted from the host
+            // container, and NEVER spam WM_ACTIVATE every second (which resets WebView2 /
+            // WhatsApp keyboard focus out of input boxes).
+            if (IsParkedOffScreen(handle) || ChildNeedsRefit(handle, state))
+            {
+                ResizeCurrentWindow();
+            }
             return;
         }
         // 托管窗口统一保持 WS_VISIBLE：选中的在容器内显示，非选中的停靠到屏幕外。
@@ -1558,26 +1572,47 @@ public sealed class ExternalWindowHost : HwndHost
         if (window == IntPtr.Zero) return;
         if (eventType == NativeMethods.EVENT_OBJECT_SHOW)
         {
-            // The handler only acts on dialogs we previously parked. Filter
-            // unrelated desktop show events before queuing UI work.
-            if (objectId != NativeMethods.OBJID_WINDOW
-                || childId != NativeMethods.CHILDID_SELF
-                || _hiddenDialogs.Count == 0
-                || !_hiddenDialogs.Values.Any(record => record.Hwnd == window)) return;
-            if (!Dispatcher.HasShutdownStarted && !Dispatcher.HasShutdownFinished)
-                _ = Dispatcher.BeginInvoke(DispatcherPriority.Send,
-                    new Action(() => SuppressBackgroundDialogShow(window)));
+            if (objectId != NativeMethods.OBJID_WINDOW || childId != NativeMethods.CHILDID_SELF)
+                return;
+            if (_hiddenDialogs.Count > 0 && _hiddenDialogs.Values.Any(record => record.Hwnd == window))
+            {
+                if (!Dispatcher.HasShutdownStarted && !Dispatcher.HasShutdownFinished)
+                    _ = Dispatcher.BeginInvoke(DispatcherPriority.Send,
+                        new Action(() => SuppressBackgroundDialogShow(window)));
+                return;
+            }
+            // Center newly shown top-level child-process dialogs (e.g. WeChat Settings,
+            // Chat Files, Image Viewer) that Qt otherwise places near (0,0) because the
+            // embedded main HWND is WS_CHILD.
+            if (_currentHandle != IntPtr.Zero && window != _currentHandle
+                && !_ownerMinimized && !_hostedWindows.ContainsKey(window)
+                && !_centeredPopups.ContainsKey(window)
+                && _hostedWindows.TryGetValue(_currentHandle, out var activeState) && activeState.IsChildHosted)
+            {
+                NativeMethods.GetWindowThreadProcessId(window, out var popupPid);
+                NativeMethods.GetWindowThreadProcessId(_currentHandle, out var currentPid);
+                if (popupPid != 0 && popupPid == currentPid
+                    && (NativeMethods.GetWindowLongPtr(window, NativeMethods.GWL_STYLE).ToInt64() & NativeMethods.WS_CHILD) == 0
+                    && !Dispatcher.HasShutdownStarted && !Dispatcher.HasShutdownFinished)
+                {
+                    _ = Dispatcher.BeginInvoke(DispatcherPriority.Loaded,
+                        new Action(() => TryCenterClientPopup(window)));
+                }
+            }
             return;
         }
         if (eventType == NativeMethods.EVENT_OBJECT_HIDE)
         {
-            if (objectId == NativeMethods.OBJID_WINDOW && childId == NativeMethods.CHILDID_SELF
-                && window == _currentHandle
-                && _hostedWindows.TryGetValue(window, out var hiddenState) && hiddenState.IsChildHosted
-                && !Dispatcher.HasShutdownStarted && !Dispatcher.HasShutdownFinished)
+            if (objectId == NativeMethods.OBJID_WINDOW && childId == NativeMethods.CHILDID_SELF)
             {
-                _ = Dispatcher.BeginInvoke(DispatcherPriority.Send,
-                    new Action(() => HandleChildTitleBarControlAction(window)));
+                _centeredPopups.TryRemove(window, out _);
+                if (window == _currentHandle
+                    && _hostedWindows.TryGetValue(window, out var hiddenState) && hiddenState.IsChildHosted
+                    && !Dispatcher.HasShutdownStarted && !Dispatcher.HasShutdownFinished)
+                {
+                    _ = Dispatcher.BeginInvoke(DispatcherPriority.Send,
+                        new Action(() => HandleChildTitleBarControlAction(window)));
+                }
             }
             return;
         }
@@ -1905,6 +1940,56 @@ public sealed class ExternalWindowHost : HwndHost
         // (hostOrigin.X - 32000, hostOrigin.Y - 32000), which can exceed -32000 on positive
         // monitor coordinates. Use -16000 as the off-screen threshold for both child and top-level.
         return NativeMethods.GetWindowRect(handle, out var rect) && rect.Left <= -16000 && rect.Top <= -16000;
+    }
+
+    private bool ChildNeedsRefit(IntPtr handle, HostedWindowState state)
+    {
+        if (_hostHandle == IntPtr.Zero || !NativeMethods.GetClientRect(_hostHandle, out var hostRect)
+            || !NativeMethods.GetWindowRect(handle, out var childRect))
+            return false;
+        if (state.CenterInHost) return false;
+        var ins = MeasureChildNcInsets(handle);
+        if (ins.Left == 0 && ins.Top == 0 && ins.Right == 0 && ins.Bottom == 0)
+            ins = state.Insets;
+        var expectedW = Math.Max(1, hostRect.Width + ins.Left + ins.Right);
+        var expectedH = Math.Max(1, hostRect.Height + ins.Top + ins.Bottom);
+        return Math.Abs(childRect.Width - expectedW) > 2 || Math.Abs(childRect.Height - expectedH) > 2;
+    }
+
+    private void TryCenterClientPopup(IntPtr popup)
+    {
+        if (popup == IntPtr.Zero || !NativeMethods.IsWindow(popup) || !NativeMethods.IsWindowVisible(popup)
+            || _centeredPopups.ContainsKey(popup) || _ownerMinimized || _currentHandle == IntPtr.Zero)
+            return;
+        var ownerRoot = GetOwnerRoot();
+        if (ownerRoot == IntPtr.Zero || !NativeMethods.GetWindowRect(ownerRoot, out var ownerRect)
+            || !NativeMethods.GetWindowRect(popup, out var popupRect))
+            return;
+        // Skip small context menus, tooltips, and emoji pickers.
+        if (popupRect.Width < 280 || popupRect.Height < 220)
+            return;
+        _centeredPopups[popup] = 0;
+
+        var ownerCenterX = ownerRect.Left + ownerRect.Width / 2;
+        var ownerCenterY = ownerRect.Top + ownerRect.Height / 2;
+        var popupCenterX = popupRect.Left + popupRect.Width / 2;
+        var popupCenterY = popupRect.Top + popupRect.Height / 2;
+        var driftedTopLeft = popupRect.Left < ownerRect.Left - 20 || popupRect.Top < ownerRect.Top - 20
+            || Math.Abs(popupCenterX - ownerCenterX) > 140 || Math.Abs(popupCenterY - ownerCenterY) > 140;
+        if (!driftedTopLeft) return;
+
+        var targetX = ownerCenterX - popupRect.Width / 2;
+        var targetY = ownerCenterY - popupRect.Height / 2;
+        var monitor = NativeMethods.MonitorFromWindow(ownerRoot, NativeMethods.MONITOR_DEFAULTTONEAREST);
+        var info = new NativeMethods.MONITORINFO { cbSize = Marshal.SizeOf<NativeMethods.MONITORINFO>() };
+        if (monitor != IntPtr.Zero && NativeMethods.GetMonitorInfo(monitor, ref info))
+        {
+            var work = info.rcWork;
+            targetX = Math.Clamp(targetX, work.Left, Math.Max(work.Left, work.Right - popupRect.Width));
+            targetY = Math.Clamp(targetY, work.Top, Math.Max(work.Top, work.Bottom - popupRect.Height));
+        }
+        NativeMethods.SetWindowPos(popup, IntPtr.Zero, targetX, targetY, 0, 0,
+            NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOZORDER | NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_ASYNCWINDOWPOS);
     }
 
     private static HostInsets MeasureChildNcInsets(IntPtr handle)

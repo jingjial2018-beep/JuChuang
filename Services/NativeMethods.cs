@@ -24,6 +24,10 @@ internal static class NativeMethods
     internal const int HTCLIENT = 1;
     internal const uint WM_NCLBUTTONDOWN = 0x00A1;
     internal const int HTCAPTION = 2;
+    internal const uint WM_SYSCOMMAND = 0x0112;
+    internal const int SC_MINIMIZE = 0xF020;
+    internal const int SC_MAXIMIZE = 0xF030;
+    internal const int SC_RESTORE = 0xF120;
     internal const uint WM_LBUTTONDOWN = 0x0201;
     internal const uint WM_LBUTTONUP = 0x0202;
     internal const uint EVENT_OBJECT_HIDE = 0x8003;

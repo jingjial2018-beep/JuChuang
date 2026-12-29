@@ -165,6 +165,7 @@
                             <!-- Collapsed mode overrides only the large Card fill.
                                  All expanded-state appearance remains untouched. -->
                             <DataTrigger Binding="{Binding IsSidebarCollapsed, RelativeSource={RelativeSource AncestorType=Window}}" Value="True">
+                                <Setter Property="Margin" Value="0,2" />
                                 <Setter TargetName="Card" Property="Background" Value="Transparent" />
                                 <Setter TargetName="CollapsedSelectionTile" Property="Visibility" Value="Visible" />
                             </DataTrigger>
@@ -274,7 +275,7 @@
                                     <Button.ContextMenu>
                                         <ContextMenu x:Name="MainMenuPopup" Placement="Bottom"
                                                      Background="#F8F9FB" BorderBrush="#D9DEE5"
-                                                     BorderThickness="1" Padding="8" Width="210"
+                                                     BorderThickness="1" Padding="8" Width="200"
                                                      HasDropShadow="True">
                                             <ContextMenu.Template>
                                                 <ControlTemplate TargetType="ContextMenu">
@@ -453,11 +454,13 @@
                                             <Setter TargetName="AccountDetails" Property="Visibility" Value="Collapsed" />
                                             <Setter TargetName="EntryCloseButton" Property="Visibility" Value="Collapsed" />
                                             <Setter TargetName="AccountItemGrid" Property="Margin" Value="0" />
-                                            <Setter TargetName="AccountAvatarGrid" Property="Width" Value="52" />
-                                            <Setter TargetName="AccountAvatarColumn" Property="Width" Value="52" />
+                                            <Setter TargetName="AccountAvatarGrid" Property="Width" Value="44" />
+                                            <Setter TargetName="AccountAvatarGrid" Property="Height" Value="44" />
+                                            <Setter TargetName="AccountAvatarColumn" Property="Width" Value="*" />
                                             <Setter TargetName="AccountCloseColumn" Property="Width" Value="0" />
-                                                                                    <Setter TargetName="AccountItemGrid" Property="Height" Value="72" />
+                                            <Setter TargetName="AccountItemGrid" Property="Height" Value="64" />
                                             <Setter TargetName="AccountAvatarGrid" Property="HorizontalAlignment" Value="Center" />
+                                            <Setter TargetName="AccountAvatarGrid" Property="VerticalAlignment" Value="Center" />
                                             <Setter TargetName="WeChatFallbackIcon" Property="Width" Value="40" />
                                             <Setter TargetName="WeChatFallbackIcon" Property="Height" Value="40" />
                                             <Setter TargetName="WhatsAppFallbackIcon" Property="Width" Value="40" />
@@ -511,15 +514,15 @@
                             <Border Background="#EAEFF5" CornerRadius="10" Padding="12,10">
                                 <StackPanel>
                                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                        <Ellipse Width="6" Height="6" Fill="#12B76A" VerticalAlignment="Center" />
+                                        <Ellipse Width="7" Height="7" Fill="#12B76A" VerticalAlignment="Center" />
                                         <TextBlock x:Name="WindowCountText" Text="已接入 0 个窗口" Margin="7,0,0,0"
-                                                   FontSize="13" FontWeight="Medium" Foreground="#344054"
+                                                   FontSize="14" FontWeight="SemiBold" Foreground="#1F2937"
                                                    TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
                                     </StackPanel>
                                     <TextBlock x:Name="SidebarWeChatVersionText" Text="微信版本：未检测到"
-                                               Margin="13,5,0,0" FontSize="12.5" Foreground="#7A8599"
+                                               Margin="0,5,0,0" FontSize="11.5" Foreground="#7A8599"
                                                TextTrimming="CharacterEllipsis" />
-                                    <TextBlock x:Name="StatusMessageText" Margin="13,4,0,0" FontSize="12"
+                                    <TextBlock x:Name="StatusMessageText" Margin="0,4,0,0" FontSize="11.5"
                                                Foreground="#667085" TextTrimming="CharacterEllipsis"
                                                Visibility="Collapsed" />
                                     <!-- Retained collapsed elements for status/probe compatibility -->

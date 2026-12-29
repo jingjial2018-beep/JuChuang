@@ -642,8 +642,14 @@ public partial class MainWindow
             && now - previous < AccountToastCooldown) return;
         _lastAccountToast[entry] = now;
         var isProtected = IsJNestProtected;
-        var title = isProtected ? "JNest · 新消息" : entry.DisplayName;
-        var body = isProtected ? "解锁 JNest 后查看" : "收到新消息";
+        var channelLabel = entry.Kind == ClientKind.WhatsApp ? "WhatsApp" : "微信";
+        var title = isProtected ? "JNest · 新消息" : $"{entry.DisplayName} · {channelLabel}";
+        var unreadCount = entry.UnreadCount;
+        var body = isProtected
+            ? "解锁 JNest 后查看"
+            : unreadCount > 0
+                ? $"有 {unreadCount} 条未读消息 · 点击快速切换"
+                : "收到新消息 · 点击快速切换";
         try
         {
             var toast = new ToastContentBuilder()

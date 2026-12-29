@@ -2,22 +2,37 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Interop;
 using System.Windows.Media;
+using System.Windows.Shapes;
 using JuChuang.Services;
 
 namespace JuChuang.Controls;
 
 /// <summary>
-/// Near-transparent owned overlay aligned to the embedded WeChat caption buttons
-/// (-, square, X) at the top-right corner. Uses MA_NOACTIVATE + PreviewMouseLeftButtonDown
-/// and explicit Win32 SetWindowPos(HWND_TOP) synchronization so clicks never drop across
-/// cross-process focus transitions or Z-order changes.
+/// Near-transparent owned overlay aligned to the embedded client's top-right caption
+/// buttons (Pin/Topmost, Minimize, Maximize/Restore, Close). Uses MA_NOACTIVATE +
+/// PreviewMouseLeftButtonDown + explicit SetWindowPos(HWND_TOP) so clicks never drop
+/// across cross-process focus transitions. Shows subtle rounded hover pills (cleared
+/// immediately on click/sync to prevent sticky shading) and draws native-matching glyphs
+/// when hosting WhatsApp (which hides its own caption buttons under WS_CHILD).
 /// </summary>
 internal sealed class CaptionOverlayWindow : Window
 {
     private const double ButtonWidthDip = 44;
     private const double ButtonHeightDip = 40;
     private static readonly Brush HitBrush = new SolidColorBrush(Color.FromArgb(1, 0, 0, 0));
+    private static readonly Brush TransparentPill = Brushes.Transparent;
+    private static readonly Brush HoverPill = new SolidColorBrush(Color.FromArgb(20, 0, 0, 0));
+    private static readonly Brush CloseHoverPill = new SolidColorBrush(Color.FromArgb(46, 232, 17, 35));
+    private static readonly Brush PinnedActivePill = new SolidColorBrush(Color.FromArgb(30, 18, 183, 106));
+    private static readonly Brush GlyphStroke = new SolidColorBrush(Color.FromRgb(52, 64, 84));
+    private static readonly Brush PinnedGlyphStroke = new SolidColorBrush(Color.FromRgb(18, 150, 90));
 
+    private readonly Border[] _pills = new Border[4];
+    private readonly Path[] _glyphs = new Path[4];
+    private bool _isPinned;
+    private bool _showGlyphs;
+
+    public event Action? PinToggleRequested;
     public event Action? MinimizeRequested;
     public event Action? MaximizeToggleRequested;
     public event Action? CloseRequested;
@@ -30,17 +45,22 @@ internal sealed class CaptionOverlayWindow : Window
         ShowInTaskbar = false;
         ShowActivated = false;
         ResizeMode = ResizeMode.NoResize;
-        Width = ButtonWidthDip * 3;
+        Width = ButtonWidthDip * 4;
         Height = ButtonHeightDip;
 
         var grid = new Grid();
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(ButtonWidthDip) });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(ButtonWidthDip) });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(ButtonWidthDip) });
+        for (var i = 0; i < 4; i++)
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(ButtonWidthDip) });
 
-        grid.Children.Add(CreateZone(0, () => MinimizeRequested?.Invoke()));
-        grid.Children.Add(CreateZone(1, () => MaximizeToggleRequested?.Invoke()));
-        grid.Children.Add(CreateZone(2, () => CloseRequested?.Invoke()));
+        // Pin (thumbtack), Minimize, Maximize, Close
+        grid.Children.Add(CreateZone(0, "M 4,2 H 10 L 9,6 L 11,8 H 7.5 V 12.5 L 7,13 L 6.5,12.5 V 8 H 3 L 5,6 Z",
+            HoverPill, () => PinToggleRequested?.Invoke()));
+        grid.Children.Add(CreateZone(1, "M 1,6 H 11",
+            HoverPill, () => MinimizeRequested?.Invoke()));
+        grid.Children.Add(CreateZone(2, "M 2,1.5 H 10 Q 11,1.5 11,2.5 V 9.5 Q 11,10.5 10,10.5 H 2 Q 1,10.5 1,9.5 V 2.5 Q 1,1.5 2,1.5 Z",
+            HoverPill, () => MaximizeToggleRequested?.Invoke()));
+        grid.Children.Add(CreateZone(3, "M 2,2 L 10,10 M 10,2 L 2,10",
+            CloseHoverPill, () => CloseRequested?.Invoke()));
         Content = grid;
 
         SourceInitialized += (_, _) =>
@@ -64,23 +84,75 @@ internal sealed class CaptionOverlayWindow : Window
         return IntPtr.Zero;
     }
 
-    private static Border CreateZone(int column, Action onClick)
+    private Grid CreateZone(int column, string glyphData, Brush hoverBrush, Action onClick)
     {
-        var border = new Border
+        var hitSurface = new Grid { Background = HitBrush, Cursor = System.Windows.Input.Cursors.Arrow };
+        Grid.SetColumn(hitSurface, column);
+
+        var pill = new Border
         {
-            Background = HitBrush,
-            Cursor = System.Windows.Input.Cursors.Arrow
+            Margin = new Thickness(4, 4, 4, 4),
+            CornerRadius = new CornerRadius(8),
+            Background = TransparentPill
         };
-        Grid.SetColumn(border, column);
-        border.PreviewMouseLeftButtonDown += (_, e) =>
+        var glyph = new Path
+        {
+            Data = Geometry.Parse(glyphData),
+            Width = 12,
+            Height = 12,
+            Stretch = Stretch.Uniform,
+            Stroke = GlyphStroke,
+            StrokeThickness = 1.25,
+            StrokeStartLineCap = PenLineCap.Round,
+            StrokeEndLineCap = PenLineCap.Round,
+            StrokeLineJoin = PenLineJoin.Round,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+            Visibility = Visibility.Collapsed
+        };
+        pill.Child = glyph;
+        hitSurface.Children.Add(pill);
+
+        _pills[column] = pill;
+        _glyphs[column] = glyph;
+
+        hitSurface.MouseEnter += (_, _) => pill.Background = hoverBrush;
+        hitSurface.MouseLeave += (_, _) => ResetPill(column);
+        hitSurface.PreviewMouseLeftButtonDown += (_, e) =>
         {
             e.Handled = true;
+            ResetAllPills();
             onClick();
         };
-        return border;
+        return hitSurface;
     }
 
-    public void SyncToHost(FrameworkElement clientArea, bool visible)
+    private void ResetPill(int index)
+    {
+        if (index == 0 && _isPinned)
+            _pills[0].Background = PinnedActivePill;
+        else
+            _pills[index].Background = TransparentPill;
+    }
+
+    private void ResetAllPills()
+    {
+        for (var i = 0; i < _pills.Length; i++) ResetPill(i);
+    }
+
+    public void UpdateVisualState(bool isPinned, bool showGlyphs)
+    {
+        _isPinned = isPinned;
+        _showGlyphs = showGlyphs;
+        for (var i = 0; i < _glyphs.Length; i++)
+        {
+            _glyphs[i].Visibility = showGlyphs ? Visibility.Visible : Visibility.Collapsed;
+            _glyphs[i].Stroke = (i == 0 && isPinned) ? PinnedGlyphStroke : GlyphStroke;
+        }
+        ResetAllPills();
+    }
+
+    public void SyncToHost(FrameworkElement clientArea, bool visible, bool isPinned, bool showGlyphs)
     {
         if (!visible || !clientArea.IsVisible || clientArea.ActualWidth < Width || clientArea.ActualHeight < Height)
         {
@@ -89,6 +161,7 @@ internal sealed class CaptionOverlayWindow : Window
         }
         try
         {
+            UpdateVisualState(isPinned, showGlyphs);
             var source = PresentationSource.FromVisual(clientArea);
             if (source?.CompositionTarget is null) return;
             var toDevice = source.CompositionTarget.TransformToDevice;
