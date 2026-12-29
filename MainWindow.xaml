@@ -12,12 +12,12 @@
         Icon="Assets/taskbar.ico"
         ShowInTaskbar="True"
         Width="1115"
-        Height="752"
-        MinWidth="960"
-        MinHeight="752"
+        Height="760"
+        MinWidth="920"
+        MinHeight="560"
         WindowStartupLocation="CenterScreen"
-        WindowStyle="None"
-        ResizeMode="CanMinimize"
+        WindowStyle="SingleBorderWindow"
+        ResizeMode="CanResize"
         Background="{StaticResource WindowBackgroundBrush}"
         FontFamily="Microsoft YaHei UI"
         UseLayoutRounding="True"
@@ -29,9 +29,10 @@
         SourceInitialized="Window_SourceInitialized">
     <shell:WindowChrome.WindowChrome>
         <shell:WindowChrome CaptionHeight="0"
-                            ResizeBorderThickness="0"
-                            CornerRadius="10"
-                            GlassFrameThickness="0" />
+                            ResizeBorderThickness="5"
+                            CornerRadius="0"
+                            GlassFrameThickness="-1"
+                            UseAeroCaptionButtons="False" />
     </shell:WindowChrome.WindowChrome>
 
     <Window.Resources>
@@ -164,6 +165,7 @@
                             <!-- Collapsed mode overrides only the large Card fill.
                                  All expanded-state appearance remains untouched. -->
                             <DataTrigger Binding="{Binding IsSidebarCollapsed, RelativeSource={RelativeSource AncestorType=Window}}" Value="True">
+                                <Setter Property="Margin" Value="0,2" />
                                 <Setter TargetName="Card" Property="Background" Value="Transparent" />
                                 <Setter TargetName="CollapsedSelectionTile" Property="Visibility" Value="Visible" />
                             </DataTrigger>
@@ -210,189 +212,156 @@
         </Style>
     </Window.Resources>
 
-    <Border Background="{StaticResource WindowBackgroundBrush}"
-            BorderBrush="#D5D9DE"
-            BorderThickness="1"
-            CornerRadius="10">
+    <Border x:Name="RootChromeBorder"
+            Background="{StaticResource WindowBackgroundBrush}"
+            BorderThickness="0"
+            CornerRadius="0">
         <Grid ClipToBounds="True">
-            <Grid.RowDefinitions>
-                <RowDefinition Height="44" />
-                <RowDefinition Height="*" />
-                <RowDefinition Height="32" />
-            </Grid.RowDefinitions>
-
-            <Border Grid.Row="0"
-                    Background="{StaticResource ChromeSurfaceBrush}"
-                    BorderBrush="{StaticResource BorderBrush}"
-                    BorderThickness="0,0,0,1"
-                    CornerRadius="10,10,0,0"
-                    MouseLeftButtonDown="TitleBar_MouseLeftButtonDown">
-                <Grid>
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="160" />
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="182" />
-                    </Grid.ColumnDefinitions>
-
-                    <StackPanel x:Name="BrandHeaderPanel" Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center" Margin="27,0,0,0">
-                        <Image Source="Assets/app-logo.png" Width="30" Height="30" Stretch="Uniform"
-                               RenderOptions.BitmapScalingMode="HighQuality" />
-                        <TextBlock Text="JNest" Margin="10,0,0,0" FontSize="17" FontWeight="SemiBold"
-                                   Foreground="{StaticResource PrimaryTextBrush}" VerticalAlignment="Center" />
-                    </StackPanel>
-
-<StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Top" HorizontalAlignment="Right">
-                        <Button x:Name="MainMenuButton" Width="44" Height="44"
-                                Style="{StaticResource WindowControlButtonStyle}" ToolTip="菜单"
-                                Click="OpenMainMenu_Click">
-                            <Button.ContextMenu>
-                                <ContextMenu x:Name="MainMenuPopup" Placement="Bottom"
-                                             Background="#F8F9FB" BorderBrush="#D9DEE5"
-                                             BorderThickness="1" Padding="8" Width="240"
-                                             HasDropShadow="True">
-                                    <ContextMenu.Template>
-                                        <ControlTemplate TargetType="ContextMenu">
-                                            <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
-                                                    BorderThickness="1" CornerRadius="13" Padding="6">
-                                                <StackPanel IsItemsHost="True"/>
-                                            </Border>
-                                        </ControlTemplate>
-                                    </ContextMenu.Template>
-                                    <ContextMenu.Resources>
-                                        <Style TargetType="MenuItem">
-                                            <Setter Property="FontFamily" Value="Microsoft YaHei UI"/>
-                                            <Setter Property="FontSize" Value="13.5"/>
-                                            <Setter Property="Foreground" Value="#263041"/>
-                                            <Setter Property="Height" Value="39"/>
-                                            <Setter Property="Padding" Value="17,0"/>
-                                            <Setter Property="Template">
-                                                <Setter.Value>
-                                                    <ControlTemplate TargetType="MenuItem">
-                                                        <Border x:Name="MenuRow" Background="Transparent" CornerRadius="7" Margin="2,1">
-                                                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="12,0,8,0">
-                                                            <ContentPresenter ContentSource="Icon" Width="20" Height="20" VerticalAlignment="Center" Margin="0,0,12,0"/>
-                                                            <ContentPresenter ContentSource="Header" VerticalAlignment="Center"/>
-                                                        </StackPanel>
-                                                        </Border>
-                                                        <ControlTemplate.Triggers>
-                                                            <Trigger Property="IsHighlighted" Value="True">
-                                                                <Setter TargetName="MenuRow" Property="Background" Value="#E8EDF3"/>
-                                                            </Trigger>
-                                                            <Trigger Property="IsEnabled" Value="False">
-                                                                <Setter Property="Opacity" Value="0.42"/>
-                                                            </Trigger>
-                                                        </ControlTemplate.Triggers>
-                                                    </ControlTemplate>
-                                                </Setter.Value>
-                                            </Setter>
-                                        </Style>
-                                        <Style TargetType="Separator">
-                                            <Setter Property="Template">
-                                                <Setter.Value>
-                                                    <ControlTemplate TargetType="Separator">
-                                                        <Border Height="1" Margin="12,8" Background="#DDE2E9"/>
-                                                    </ControlTemplate>
-                                                </Setter.Value>
-                                            </Setter>
-                                        </Style>
-                                    </ContextMenu.Resources>
-                                    <MenuItem x:Name="AddWeChatButton" Header="添加微信" Click="NewWeChat_Click"><MenuItem.Icon><Image Width="20" Height="20" Stretch="Uniform" RenderOptions.BitmapScalingMode="HighQuality" Source="{x:Static icons:MenuIconAssets.WeChat}" RenderTransformOrigin="0.5,0.5"><Image.RenderTransform><ScaleTransform ScaleX="1.16" ScaleY="1.16"/></Image.RenderTransform></Image></MenuItem.Icon></MenuItem>
-                                    <MenuItem x:Name="AddWhatsAppMenuItem" Header="添加 WhatsApp" Click="AddWhatsApp_Click"><MenuItem.Icon><Image Width="20" Height="20" Stretch="Uniform" RenderOptions.BitmapScalingMode="HighQuality" Source="{x:Static icons:MenuIconAssets.WhatsApp}"/></MenuItem.Icon></MenuItem>
-                                    <MenuItem x:Name="PopOutButton" IsEnabled="False" Click="PopOutButton_Click"
-                                              ToolTip="将当前客户端恢复为桌面独立窗口">
-                                        <MenuItem.Icon><Image Width="20" Height="20" Stretch="Uniform" RenderOptions.BitmapScalingMode="HighQuality" Source="{x:Static icons:MenuIconAssets.PopOut}" RenderTransformOrigin="0.5,0.5"><Image.RenderTransform><ScaleTransform ScaleX="1.15" ScaleY="1.15"/></Image.RenderTransform></Image></MenuItem.Icon>
-                                        <MenuItem.Header>
-                                            <TextBlock x:Name="PopOutButtonText" Text="弹出窗口"/>
-                                        </MenuItem.Header>
-                                    </MenuItem>
-                                    <MenuItem Header="全部接入" Click="ReconnectAll_Click"><MenuItem.Icon><Image Width="20" Height="20" Stretch="Uniform" RenderOptions.BitmapScalingMode="HighQuality" Source="{x:Static icons:MenuIconAssets.AttachAll}"/></MenuItem.Icon></MenuItem>
-                                    <MenuItem Header="扫描客户端" Click="ScanClients_Click"><MenuItem.Icon><Image Width="20" Height="20" Stretch="Uniform" RenderOptions.BitmapScalingMode="HighQuality" Source="{x:Static icons:MenuIconAssets.Scan}"/></MenuItem.Icon></MenuItem>
-                                    <Separator/>
-                                    <MenuItem Header="锁定 JNest" Click="LockJNest_Click">
-                                        <MenuItem.Icon>
-                                            <!-- Outlined lock uses the same 20-DIP icon slot as other menu items. -->
-                                            <Grid Width="20" Height="20">
-                                                <Path Data="M5,9 V6 A5,5 0 0 1 15,6 V9 M5,9 H15 Q17,9 17,11 V17 Q17,19 15,19 H5 Q3,19 3,17 V11 Q3,9 5,9 Z"
-                                                      Stroke="#263041" StrokeThickness="1.45" StrokeLineJoin="Round"
-                                                      StrokeStartLineCap="Round" StrokeEndLineCap="Round" Fill="Transparent"/>
-                                                <Path Data="M10,13 V15" Stroke="#263041" StrokeThickness="1.4"
-                                                      StrokeStartLineCap="Round"/>
-                                            </Grid>
-                                        </MenuItem.Icon>
-                                    </MenuItem>
-                                    <MenuItem Header="设置" Click="Settings_Click"><MenuItem.Icon><Image Width="20" Height="20" Stretch="Uniform" RenderOptions.BitmapScalingMode="HighQuality" Source="{x:Static icons:MenuIconAssets.Settings}"/></MenuItem.Icon></MenuItem>
-                                    <MenuItem Header="关于 JNest" Click="About_Click"><MenuItem.Icon><Image Width="20" Height="20" Stretch="Uniform" RenderOptions.BitmapScalingMode="HighQuality" Source="{x:Static icons:MenuIconAssets.About}" Opacity="0.72" RenderTransformOrigin="0.5,0.5"><Image.RenderTransform><ScaleTransform ScaleX="0.90" ScaleY="0.90"/></Image.RenderTransform></Image></MenuItem.Icon></MenuItem>
-                                    <Separator/>
-                                    <MenuItem Header="退出 JNest" Click="Close_Click"><MenuItem.Icon><Image Width="20" Height="20" Stretch="Uniform" RenderOptions.BitmapScalingMode="HighQuality" Source="{x:Static icons:MenuIconAssets.Exit}"/></MenuItem.Icon></MenuItem>
-                                </ContextMenu>
-                            </Button.ContextMenu>
-                            <Path Width="15" Height="15" Stroke="#344054" StrokeThickness="1.5"
-                                  StrokeStartLineCap="Round" StrokeEndLineCap="Round"
-                                  Data="M2,3 H13 M2,7.5 H13 M2,12 H13"/>
-                        </Button>
-                        <Button Style="{StaticResource WindowControlButtonStyle}" ToolTip="最小化" Click="Minimize_Click">
-                            <Path Width="12" Height="12" Stretch="None" Stroke="#344054" StrokeThickness="1.3"
-                                  StrokeStartLineCap="Round" StrokeEndLineCap="Round"
-                                  Data="M 0.5,6 H 11.5" />
-                        </Button>
-                        <Button x:Name="MaximizeButton" Style="{StaticResource WindowControlButtonStyle}"
-                                ToolTip="最大化" Click="Maximize_Click">
-                            <Path x:Name="MaximizeGlyph" Width="12" Height="12" Stretch="None" Stroke="#344054"
-                                  StrokeThickness="1.3" StrokeLineJoin="Round" StrokeStartLineCap="Round"
-                                  StrokeEndLineCap="Round" Data="M 2.5,1 H 9.5 Q 11,1 11,2.5 V 9.5 Q 11,11 9.5,11 H 2.5 Q 1,11 1,9.5 V 2.5 Q 1,1 2.5,1 Z" />
-                        </Button>
-                        <Button x:Name="CloseWindowButton" ToolTip="隐藏到系统托盘" Tag="Close" Click="CloseWindow_Click">
-                            <Button.Style>
-                                <Style TargetType="Button" BasedOn="{StaticResource WindowControlButtonStyle}">
-                                    <Style.Triggers>
-                                        <Trigger Property="IsMouseOver" Value="True">
-                                            <Setter Property="Background" Value="#E81123" />
-                                            <Setter Property="Foreground" Value="#FFFFFF" />
-                                        </Trigger>
-                                    </Style.Triggers>
-                                </Style>
-                            </Button.Style>
-                            <Path Width="12" Height="12" Stretch="None"
-                                  Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
-                                  StrokeThickness="1.3" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
-                                  Data="M 1.5,1.5 L 10.5,10.5 M 10.5,1.5 L 1.5,10.5" />
-                        </Button>
-                    </StackPanel>
-                </Grid>
-            </Border>
-
-            <Grid x:Name="WorkspaceContentGrid" Grid.Row="1">
+            <Grid x:Name="WorkspaceContentGrid">
                 <Grid.ColumnDefinitions>
-                    <ColumnDefinition x:Name="SidebarColumn" Width="230" />
+                    <ColumnDefinition x:Name="SidebarColumn" Width="220" />
                     <!-- Keep the original Grid.Column indices without a visible or interactive divider. -->
                     <ColumnDefinition Width="0" />
                     <ColumnDefinition Width="*" />
                 </Grid.ColumnDefinitions>
 
-                <!-- One flat surface shared with the status header and workspace. -->
-                <Border Grid.Column="0" Background="{StaticResource UnifiedWorkspaceBrush}" BorderThickness="0">
+                <!-- Unified sidebar chrome: brand + menu + collapse at top, accounts in middle, status/version at bottom. -->
+                <Border Grid.Column="0" Background="{StaticResource UnifiedWorkspaceBrush}"
+                        BorderBrush="#E5E8EE" BorderThickness="0,0,1,0">
                     <Grid>
                         <Grid.RowDefinitions>
-                            <RowDefinition Height="48" />
+                            <RowDefinition Height="52" />
                             <RowDefinition Height="*" />
                             <RowDefinition Height="Auto" />
                         </Grid.RowDefinitions>
-                        <Grid Grid.Row="0">
-                            <TextBlock x:Name="SidebarHeading" Margin="20,0,48,0" FontSize="14" FontWeight="SemiBold"
+                        <Grid Grid.Row="0" Background="Transparent"
+                              MouseLeftButtonDown="TitleBar_MouseLeftButtonDown">
+                            <StackPanel x:Name="BrandHeaderPanel" Orientation="Horizontal" VerticalAlignment="Center" Margin="18,0,0,0">
+                                <Image Source="Assets/app-logo.png" Width="24" Height="24" Stretch="Uniform"
+                                       RenderOptions.BitmapScalingMode="HighQuality" />
+                                <TextBlock Text="JNest" Margin="8,0,0,0" FontSize="15.5" FontWeight="SemiBold"
+                                           Foreground="{StaticResource PrimaryTextBrush}" VerticalAlignment="Center" />
+                            </StackPanel>
+                            <TextBlock x:Name="SidebarHeading" Visibility="Collapsed" FontSize="14" FontWeight="SemiBold"
                                        Foreground="{StaticResource SidebarHeaderBrush}" VerticalAlignment="Center">
                                 <Run Text="账号与窗口" /><Run Text=" · " /><Run Text="{Binding Entries.Count, Mode=OneWay}" />
                             </TextBlock>
-                            <Button x:Name="SidebarToggleButton" Width="36" Height="36" HorizontalAlignment="Right"
-                                    VerticalAlignment="Center" Margin="0,0,10,0" Background="#E4E7EB"
-                                    BorderThickness="0" Focusable="False" FocusVisualStyle="{x:Null}" Cursor="Hand" Click="SidebarToggle_Click">
-                                <Button.Template>
-                                    <ControlTemplate TargetType="Button">
-                                        <Border x:Name="ToggleCircle" Background="{TemplateBinding Background}" CornerRadius="18">
-                                            <Path Data="M3,4 H15 Q17,4 17,6 V14 Q17,16 15,16 H3 Q1,16 1,14 V6 Q1,4 3,4 Z M7,4 V16"
-                                                  Width="18" Height="18" Stretch="Uniform" Stroke="#616873"
-                                                  StrokeThickness="1.3" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Fill="Transparent"
-                                                  HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                                        </Border>
+                            <StackPanel x:Name="SidebarHeaderActions" Orientation="Horizontal"
+                                        HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,12,0">
+                                <Button x:Name="MainMenuButton" Width="32" Height="32" Margin="0"
+                                        Focusable="False" FocusVisualStyle="{x:Null}" Cursor="Hand"
+                                        ToolTip="菜单" Click="OpenMainMenu_Click">
+                                    <Button.Template>
+                                        <ControlTemplate TargetType="Button">
+                                            <Border x:Name="MenuCircle" Background="Transparent" CornerRadius="16">
+                                                <Path Width="14" Height="14" Stroke="#4B5563" StrokeThickness="1.5"
+                                                      StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                                                      HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                      Data="M2,3 H12 M2,7 H12 M2,11 H12"/>
+                                            </Border>
+                                            <ControlTemplate.Triggers>
+                                                <Trigger Property="IsMouseOver" Value="True">
+                                                    <Setter TargetName="MenuCircle" Property="Background" Value="#E4E7EB"/>
+                                                </Trigger>
+                                                <Trigger Property="IsPressed" Value="True">
+                                                    <Setter TargetName="MenuCircle" Property="Background" Value="#D6DBE2"/>
+                                                </Trigger>
+                                            </ControlTemplate.Triggers>
+                                        </ControlTemplate>
+                                    </Button.Template>
+                                    <Button.ContextMenu>
+                                        <ContextMenu x:Name="MainMenuPopup" Placement="Bottom"
+                                                     Background="#F8F9FB" BorderBrush="#D9DEE5"
+                                                     BorderThickness="1" Padding="8" Width="200"
+                                                     HasDropShadow="True">
+                                            <ContextMenu.Template>
+                                                <ControlTemplate TargetType="ContextMenu">
+                                                    <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                                                            BorderThickness="1" CornerRadius="13" Padding="6">
+                                                        <StackPanel IsItemsHost="True"/>
+                                                    </Border>
+                                                </ControlTemplate>
+                                            </ContextMenu.Template>
+                                            <ContextMenu.Resources>
+                                                <Style TargetType="MenuItem">
+                                                    <Setter Property="FontFamily" Value="Microsoft YaHei UI"/>
+                                                    <Setter Property="FontSize" Value="13.5"/>
+                                                    <Setter Property="Foreground" Value="#263041"/>
+                                                    <Setter Property="Height" Value="39"/>
+                                                    <Setter Property="Padding" Value="17,0"/>
+                                                    <Setter Property="Template">
+                                                        <Setter.Value>
+                                                            <ControlTemplate TargetType="MenuItem">
+                                                                <Border x:Name="MenuRow" Background="Transparent" CornerRadius="7" Margin="2,1">
+                                                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="12,0,8,0">
+                                                                    <ContentPresenter ContentSource="Icon" Width="20" Height="20" VerticalAlignment="Center" Margin="0,0,12,0"/>
+                                                                    <ContentPresenter ContentSource="Header" VerticalAlignment="Center"/>
+                                                                </StackPanel>
+                                                                </Border>
+                                                                <ControlTemplate.Triggers>
+                                                                    <Trigger Property="IsHighlighted" Value="True">
+                                                                        <Setter TargetName="MenuRow" Property="Background" Value="#E8EDF3"/>
+                                                                    </Trigger>
+                                                                    <Trigger Property="IsEnabled" Value="False">
+                                                                        <Setter Property="Opacity" Value="0.42"/>
+                                                                    </Trigger>
+                                                                </ControlTemplate.Triggers>
+                                                            </ControlTemplate>
+                                                        </Setter.Value>
+                                                    </Setter>
+                                                </Style>
+                                                <Style TargetType="Separator">
+                                                    <Setter Property="Template">
+                                                        <Setter.Value>
+                                                            <ControlTemplate TargetType="Separator">
+                                                                <Border Height="1" Margin="12,8" Background="#DDE2E9"/>
+                                                            </ControlTemplate>
+                                                        </Setter.Value>
+                                                    </Setter>
+                                                </Style>
+                                            </ContextMenu.Resources>
+                                            <MenuItem x:Name="AddWeChatButton" Header="添加微信" Click="NewWeChat_Click"><MenuItem.Icon><Image Width="20" Height="20" Stretch="Uniform" RenderOptions.BitmapScalingMode="HighQuality" Source="{x:Static icons:MenuIconAssets.WeChat}" RenderTransformOrigin="0.5,0.5"><Image.RenderTransform><ScaleTransform ScaleX="1.16" ScaleY="1.16"/></Image.RenderTransform></Image></MenuItem.Icon></MenuItem>
+                                            <MenuItem x:Name="AddWhatsAppMenuItem" Header="添加 WhatsApp" Click="AddWhatsApp_Click"><MenuItem.Icon><Image Width="20" Height="20" Stretch="Uniform" RenderOptions.BitmapScalingMode="HighQuality" Source="{x:Static icons:MenuIconAssets.WhatsApp}"/></MenuItem.Icon></MenuItem>
+                                            <MenuItem x:Name="PopOutButton" IsEnabled="False" Click="PopOutButton_Click"
+                                                      ToolTip="将当前客户端恢复为桌面独立窗口">
+                                                <MenuItem.Icon><Image Width="20" Height="20" Stretch="Uniform" RenderOptions.BitmapScalingMode="HighQuality" Source="{x:Static icons:MenuIconAssets.PopOut}" RenderTransformOrigin="0.5,0.5"><Image.RenderTransform><ScaleTransform ScaleX="1.15" ScaleY="1.15"/></Image.RenderTransform></Image></MenuItem.Icon>
+                                                <MenuItem.Header>
+                                                    <TextBlock x:Name="PopOutButtonText" Text="弹出窗口"/>
+                                                </MenuItem.Header>
+                                            </MenuItem>
+                                            <MenuItem Header="全部接入" Click="ReconnectAll_Click"><MenuItem.Icon><Image Width="20" Height="20" Stretch="Uniform" RenderOptions.BitmapScalingMode="HighQuality" Source="{x:Static icons:MenuIconAssets.AttachAll}"/></MenuItem.Icon></MenuItem>
+                                            <MenuItem Header="扫描客户端" Click="ScanClients_Click"><MenuItem.Icon><Image Width="20" Height="20" Stretch="Uniform" RenderOptions.BitmapScalingMode="HighQuality" Source="{x:Static icons:MenuIconAssets.Scan}"/></MenuItem.Icon></MenuItem>
+                                            <Separator/>
+                                            <MenuItem Header="锁定 JNest" Click="LockJNest_Click">
+                                                <MenuItem.Icon>
+                                                    <Grid Width="20" Height="20">
+                                                        <Path Data="M5,9 V6 A5,5 0 0 1 15,6 V9 M5,9 H15 Q17,9 17,11 V17 Q17,19 15,19 H5 Q3,19 3,17 V11 Q3,9 5,9 Z"
+                                                              Stroke="#263041" StrokeThickness="1.45" StrokeLineJoin="Round"
+                                                              StrokeStartLineCap="Round" StrokeEndLineCap="Round" Fill="Transparent"/>
+                                                        <Path Data="M10,13 V15" Stroke="#263041" StrokeThickness="1.4"
+                                                              StrokeStartLineCap="Round"/>
+                                                    </Grid>
+                                                </MenuItem.Icon>
+                                            </MenuItem>
+                                            <MenuItem Header="设置" Click="Settings_Click"><MenuItem.Icon><Image Width="20" Height="20" Stretch="Uniform" RenderOptions.BitmapScalingMode="HighQuality" Source="{x:Static icons:MenuIconAssets.Settings}"/></MenuItem.Icon></MenuItem>
+                                            <MenuItem Header="关于 JNest" Click="About_Click"><MenuItem.Icon><Image Width="20" Height="20" Stretch="Uniform" RenderOptions.BitmapScalingMode="HighQuality" Source="{x:Static icons:MenuIconAssets.About}" Opacity="0.72" RenderTransformOrigin="0.5,0.5"><Image.RenderTransform><ScaleTransform ScaleX="0.90" ScaleY="0.90"/></Image.RenderTransform></Image></MenuItem.Icon></MenuItem>
+                                            <Separator/>
+                                            <MenuItem Header="退出 JNest" Click="Close_Click"><MenuItem.Icon><Image Width="20" Height="20" Stretch="Uniform" RenderOptions.BitmapScalingMode="HighQuality" Source="{x:Static icons:MenuIconAssets.Exit}"/></MenuItem.Icon></MenuItem>
+                                        </ContextMenu>
+                                    </Button.ContextMenu>
+                                </Button>
+                                <Button x:Name="SidebarToggleButton" Width="32" Height="32"
+                                        Visibility="Collapsed"
+                                        Background="#E4E7EB"
+                                        BorderThickness="0" Focusable="False" FocusVisualStyle="{x:Null}" Cursor="Hand" Click="SidebarToggle_Click">
+                                    <Button.Template>
+                                        <ControlTemplate TargetType="Button">
+                                            <Border x:Name="ToggleCircle" Background="{TemplateBinding Background}" CornerRadius="16">
+                                                <Path Data="M3,4 H15 Q17,4 17,6 V14 Q17,16 15,16 H3 Q1,16 1,14 V6 Q1,4 3,4 Z M7,4 V16"
+                                                      Width="16" Height="16" Stretch="Uniform" Stroke="#616873"
+                                                      StrokeThickness="1.3" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Fill="Transparent"
+                                                      HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                            </Border>
                                         <ControlTemplate.Triggers>
                                             <Trigger Property="IsMouseOver" Value="True">
                                                 <Setter TargetName="ToggleCircle" Property="Background" Value="#D4DAE2"/>
@@ -401,6 +370,7 @@
                                     </ControlTemplate>
                                 </Button.Template>
                             </Button>
+                            </StackPanel>
                         </Grid>
                         <ListBox x:Name="AccountsList" Grid.Row="1" ItemsSource="{Binding Entries}"
                                  SelectedItem="{Binding SelectedEntry, Mode=TwoWay}"
@@ -424,7 +394,7 @@
                                         </Grid.ToolTip>
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition x:Name="AccountAvatarColumn" Width="60" />
-                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition x:Name="AccountDetailsColumn" Width="*" />
                                             <ColumnDefinition x:Name="AccountCloseColumn" Width="24" />
                                         </Grid.ColumnDefinitions>
                                         <Grid x:Name="AccountAvatarGrid" Width="52" Height="52" VerticalAlignment="Center" HorizontalAlignment="Center" ClipToBounds="False">
@@ -482,11 +452,14 @@
                                             <Setter TargetName="AccountDetails" Property="Visibility" Value="Collapsed" />
                                             <Setter TargetName="EntryCloseButton" Property="Visibility" Value="Collapsed" />
                                             <Setter TargetName="AccountItemGrid" Property="Margin" Value="0" />
-                                            <Setter TargetName="AccountAvatarGrid" Property="Width" Value="52" />
-                                            <Setter TargetName="AccountAvatarColumn" Property="Width" Value="52" />
+                                            <Setter TargetName="AccountAvatarGrid" Property="Width" Value="44" />
+                                            <Setter TargetName="AccountAvatarGrid" Property="Height" Value="44" />
+                                            <Setter TargetName="AccountAvatarColumn" Property="Width" Value="*" />
+                                            <Setter TargetName="AccountDetailsColumn" Property="Width" Value="0" />
                                             <Setter TargetName="AccountCloseColumn" Property="Width" Value="0" />
-                                                                                    <Setter TargetName="AccountItemGrid" Property="Height" Value="72" />
+                                            <Setter TargetName="AccountItemGrid" Property="Height" Value="64" />
                                             <Setter TargetName="AccountAvatarGrid" Property="HorizontalAlignment" Value="Center" />
+                                            <Setter TargetName="AccountAvatarGrid" Property="VerticalAlignment" Value="Center" />
                                             <Setter TargetName="WeChatFallbackIcon" Property="Width" Value="40" />
                                             <Setter TargetName="WeChatFallbackIcon" Property="Height" Value="40" />
                                             <Setter TargetName="WhatsAppFallbackIcon" Property="Width" Value="40" />
@@ -536,99 +509,95 @@
                             </ListBox.ItemTemplate>
                         </ListBox>
                         <Border x:Name="SidebarWeChatVersionFooter" Grid.Row="2" BorderThickness="0"
-                                Padding="20,10,12,11">
-                            <TextBlock x:Name="SidebarWeChatVersionText" Text="本机微信版本：未检测到"
-                                       FontSize="13" Foreground="{StaticResource SecondaryTextBrush}"
-                                       TextTrimming="CharacterEllipsis" />
+                                Padding="10,6,10,12">
+                            <Border Background="#EAEFF5" CornerRadius="10" Padding="12,10">
+                                <StackPanel HorizontalAlignment="Left">
+                                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Left" VerticalAlignment="Center">
+                                        <Ellipse Width="7" Height="7" Fill="#12B76A" VerticalAlignment="Center" />
+                                        <TextBlock x:Name="WindowCountText" Text="已接入 0 个窗口" Margin="7,0,0,0"
+                                                   FontSize="13.5" FontWeight="Medium" Foreground="#1F2937"
+                                                   TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                    <TextBlock x:Name="SidebarWeChatVersionText" Text="微信版本：未检测到"
+                                               Visibility="Collapsed" />
+                                    <TextBlock x:Name="StatusMessageText" Margin="0,4,0,0" FontSize="11.5"
+                                               Foreground="#667085" HorizontalAlignment="Left"
+                                               TextTrimming="CharacterEllipsis"
+                                               Visibility="Collapsed" />
+                                    <!-- Retained collapsed elements for status/probe compatibility -->
+                                    <TextBlock x:Name="CurrentTitleText" Text="等待客户端" Visibility="Collapsed" />
+                                    <Ellipse x:Name="CurrentStatusDot" Width="7" Height="7" Visibility="Collapsed" />
+                                    <TextBlock x:Name="CurrentStatusText" Text="尚未接入" FontSize="13" Visibility="Collapsed" />
+                                    <TextBlock x:Name="LocalDateText" FontSize="13" FontWeight="Normal"
+                                               Foreground="{StaticResource SecondaryTextBrush}"
+                                               FontFamily="Microsoft YaHei UI" Visibility="Collapsed" />
+                                </StackPanel>
+                            </Border>
                         </Border>
                     </Grid>
                 </Border>
 
-                <!-- No sidebar/workspace divider; the zero-width column preserves Grid placement. -->
-
-                <!-- Zone B/C continues the same WPF surface; native HWND bounds
-                     and the two existing Grid rows are unchanged. -->
-                <Grid Grid.Column="2" Background="{StaticResource UnifiedWorkspaceBrush}">
-                    <Grid.RowDefinitions>
-                        <RowDefinition Height="32" />
-                        <RowDefinition Height="*" />
-                    </Grid.RowDefinitions>
-                    <!-- Keep the 32-DIP status header, remove only its visual
-                         bottom stroke and mismatched gradient. -->
-                    <Border Grid.Row="0" Background="{StaticResource UnifiedWorkspaceBrush}" BorderThickness="0">
-                        <Grid Margin="20,0">
-                            <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
-                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                <TextBlock x:Name="CurrentTitleText" Text="等待客户端" FontSize="15" FontWeight="Medium"
-                                           Foreground="{StaticResource PrimaryTextBrush}" VerticalAlignment="Center" />
-                                <Ellipse x:Name="CurrentStatusDot" Width="7" Height="7" Margin="11,1,6,0"
-                                         Fill="#98A2B3" VerticalAlignment="Center" />
-                                <TextBlock x:Name="CurrentStatusText" Text="尚未接入" FontSize="13"
-                                           Foreground="{StaticResource SecondaryTextBrush}" VerticalAlignment="Center" />
-                            </StackPanel>
-                            <TextBlock Grid.Column="1" Text="本地管理 • 不读取聊天消息正文"
-                                       FontSize="13" Foreground="#667085"
-                                       VerticalAlignment="Center" TextAlignment="Right" />
-                        </Grid>
-                    </Border>
-                    <Grid x:Name="ClientArea" Grid.Row="1" ClipToBounds="True"
-                          SnapsToDevicePixels="True"
-                          Background="{StaticResource UnifiedWorkspaceBrush}">
-                        <!-- 通铺式嵌入：原生窗口直接铺满整个工作区，不做卡片包装
-                             （无留白/无边框/无圆角/无投影）。窗口左右紧贴侧栏与外壳，
-                             视觉上作为界面的一部分存在，而非悬浮的独立卡片。 -->
-                        <Grid x:Name="ClientHostFrame" Margin="0,0,1,1">
-                            <controls:ExternalWindowHost x:Name="WindowHost" Visibility="Collapsed" />
-                            <!-- 镂空外壳圆角抗锯齿描边：仅在嵌入窗口可见时显示，覆盖 GDI 区域边缘 -->
-                            <Border x:Name="HolePunchFrameBorder"
-                                    IsHitTestVisible="False"
-                                    CornerRadius="8"
-                                    BorderBrush="#E2E6EC"
-                                    BorderThickness="1"
-                                    SnapsToDevicePixels="False"
-                                    Panel.ZIndex="10"
-                                    Visibility="{Binding Visibility, ElementName=WindowHost}" />
-                        </Grid>
-                        <Grid x:Name="EmptyState" Background="{StaticResource UnifiedWorkspaceBrush}">
-                            <StackPanel Width="420" HorizontalAlignment="Center" VerticalAlignment="Center">
-                                <Border Width="56" Height="56" Background="#EAF2FF" CornerRadius="16">
-                                    <Path Width="22" Height="22" Stretch="Uniform" Stroke="{StaticResource AccentBrush}"
-                                          StrokeThickness="1.4" HorizontalAlignment="Center" VerticalAlignment="Center"
-                                          Data="M2,2 H12 V12 H2 Z M5,5 H9 V9 H5 Z" />
-                                </Border>
-                                <TextBlock x:Name="EmptyStateTitle" Text="还没有接入客户端窗口" Margin="0,16,0,0"
-                                           FontSize="16" FontWeight="SemiBold" Foreground="{StaticResource PrimaryTextBrush}"
-                                           TextAlignment="Center" />
-                                <TextBlock x:Name="EmptyStateDescription"
-                                           Text="点击右上角菜单中的“添加微信”，程序会自动发现并嵌入本地客户端。"
-                                           Margin="0,8,0,0" FontSize="12" Foreground="{StaticResource SecondaryTextBrush}"
-                                           TextWrapping="Wrap" TextAlignment="Center" LineHeight="20" />
+                <!-- Flush single-layer workspace: embedded client fills top, right and bottom edges natively
+                     so Windows 11 DWM rounds the outer top-right / bottom-right corners seamlessly. -->
+                <Grid x:Name="ClientArea" Grid.Column="2" ClipToBounds="True"
+                      SnapsToDevicePixels="True"
+                      Background="{StaticResource UnifiedWorkspaceBrush}">
+                    <Grid x:Name="ClientHostFrame" Margin="0">
+                        <controls:ExternalWindowHost x:Name="WindowHost" Visibility="Collapsed" />
+                    </Grid>
+                    <Grid x:Name="EmptyState" Background="{StaticResource UnifiedWorkspaceBrush}">
+                        <Grid Height="44" VerticalAlignment="Top" Background="Transparent"
+                              MouseLeftButtonDown="TitleBar_MouseLeftButtonDown">
+                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Top">
+                                <Button Style="{StaticResource WindowControlButtonStyle}" ToolTip="最小化" Click="Minimize_Click">
+                                    <Path Width="12" Height="12" Stretch="None" Stroke="#344054" StrokeThickness="1.3"
+                                          StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                                          Data="M 0.5,6 H 11.5" />
+                                </Button>
+                                <Button x:Name="MaximizeButton" Style="{StaticResource WindowControlButtonStyle}"
+                                        ToolTip="最大化" Click="Maximize_Click">
+                                    <Path x:Name="MaximizeGlyph" Width="12" Height="12" Stretch="None" Stroke="#344054"
+                                          StrokeThickness="1.3" StrokeLineJoin="Round" StrokeStartLineCap="Round"
+                                          StrokeEndLineCap="Round" Data="M 2.5,1 H 9.5 Q 11,1 11,2.5 V 9.5 Q 11,11 9.5,11 H 2.5 Q 1,11 1,9.5 V 2.5 Q 1,1 2.5,1 Z" />
+                                </Button>
+                                <Button x:Name="CloseWindowButton" ToolTip="隐藏到系统托盘" Tag="Close" Click="CloseWindow_Click">
+                                    <Button.Style>
+                                        <Style TargetType="Button" BasedOn="{StaticResource WindowControlButtonStyle}">
+                                            <Style.Triggers>
+                                                <Trigger Property="IsMouseOver" Value="True">
+                                                    <Setter Property="Background" Value="#E81123" />
+                                                    <Setter Property="Foreground" Value="#FFFFFF" />
+                                                </Trigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </Button.Style>
+                                    <Path Width="12" Height="12" Stretch="None"
+                                          Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                                          StrokeThickness="1.3" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                                          Data="M 1.5,1.5 L 10.5,10.5 M 10.5,1.5 L 1.5,10.5" />
+                                </Button>
                             </StackPanel>
                         </Grid>
+                        <StackPanel Width="420" HorizontalAlignment="Center" VerticalAlignment="Center">
+                            <Border Width="56" Height="56" Background="#EAF2FF" CornerRadius="16">
+                                <Path Width="22" Height="22" Stretch="Uniform" Stroke="{StaticResource AccentBrush}"
+                                      StrokeThickness="1.4" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                      Data="M2,2 H12 V12 H2 Z M5,5 H9 V9 H5 Z" />
+                            </Border>
+                            <TextBlock x:Name="EmptyStateTitle" Text="还没有接入客户端窗口" Margin="0,16,0,0"
+                                       FontSize="16" FontWeight="SemiBold" Foreground="{StaticResource PrimaryTextBrush}"
+                                       TextAlignment="Center" />
+                            <TextBlock x:Name="EmptyStateDescription"
+                                       Text="点击左上角菜单中的“添加微信”，程序会自动发现并嵌入本地客户端。"
+                                       Margin="0,8,0,0" FontSize="12" Foreground="{StaticResource SecondaryTextBrush}"
+                                       TextWrapping="Wrap" TextAlignment="Center" LineHeight="20" />
+                        </StackPanel>
                     </Grid>
                 </Grid>
             </Grid>
-
-            <Border Grid.Row="2" Background="{StaticResource ChromeSurfaceBrush}"
-                    BorderBrush="#E8ECF2" BorderThickness="0,1,0,0"
-                    CornerRadius="0,0,10,10">
-                <Grid Margin="16,0">
-                    <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
-                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                        <Ellipse Width="8" Height="8" Fill="#12B76A" />
-                        <TextBlock x:Name="WindowCountText" Text="已接入 0 个窗口" Margin="8,0,0,0"
-                                   FontSize="13" Foreground="{StaticResource SecondaryTextBrush}" VerticalAlignment="Center" />
-                    </StackPanel>
-                    <TextBlock x:Name="StatusMessageText" Grid.Column="1" Margin="20,0" FontSize="13"
-                               Foreground="#667085" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
-                    <TextBlock x:Name="LocalDateText" Grid.Column="2" FontSize="13" FontWeight="Normal"
-                               Foreground="{StaticResource SecondaryTextBrush}" FontFamily="Microsoft YaHei UI"
-                               HorizontalAlignment="Right" VerticalAlignment="Center" />
-                </Grid>
-            </Border>
             <!-- Separate full-content lock surface. Hosted native HWNDs must be parked
                  before this becomes visible; the WPF layer is not a security boundary. -->
-            <Border x:Name="LockOverlay" Grid.Row="1" Grid.RowSpan="2"
+            <Border x:Name="LockOverlay"
                     Visibility="Collapsed" Background="#F3F4F6" Panel.ZIndex="1000"
                     KeyboardNavigation.TabNavigation="Cycle"
                     KeyboardNavigation.ControlTabNavigation="Cycle"

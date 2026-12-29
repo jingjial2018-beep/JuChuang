@@ -10,6 +10,7 @@ using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Media3D;
 using System.Windows.Threading;
+using JuChuang.Controls;
 using JuChuang.Models;
 using JuChuang.Services;
 using Microsoft.Win32;
@@ -111,13 +112,136 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         StateChanged += MainWindow_StateChanged;
         Activated += (_, _) =>
         {
+            WindowHost?.NotifyOwnerActivationChanged(true);
+            SyncCaptionOverlay();
             RefreshViewedBadgeEntry();
             TriggerForegroundBadgeCalibration();
         };
-        Deactivated += (_, _) => RefreshViewedBadgeEntry();
-        IsVisibleChanged += (_, _) => RefreshViewedBadgeEntry();
+        Deactivated += (_, _) =>
+        {
+            WindowHost?.NotifyOwnerActivationChanged(false);
+            RefreshViewedBadgeEntry();
+        };
+        IsVisibleChanged += (_, _) =>
+        {
+            RefreshViewedBadgeEntry();
+            SyncCaptionOverlay();
+        };
         LocationChanged += (_, _) => QueueOverlayBoundsUpdate();
         SizeChanged += (_, _) => QueueOverlayBoundsUpdate();
+        WindowHost.ChildRequestedMinimize += MinimizeManagerWindow;
+        WindowHost.ChildRequestedMaximizeToggle += ToggleMaximize;
+        WindowHost.ChildRequestedClose += HideToTray;
+        WindowHost.ChildRequestedDragMove += BeginWindowDragMove;
+    }
+
+    private CaptionOverlayWindow? _captionOverlay;
+
+    private void SyncCaptionOverlay()
+    {
+        var shouldShow = IsLoaded && IsVisible && !_isClosing && !IsJNestProtected
+            && WindowState != WindowState.Minimized
+            && WindowHost.Visibility == Visibility.Visible
+            && EmptyState.Visibility != Visibility.Visible
+            && GetTopmostHostedModal() is null;
+        var showGlyphs = SelectedEntry?.Kind == ClientKind.WhatsApp;
+        if (!shouldShow)
+        {
+            _captionOverlay?.SyncToHost(ClientArea, visible: false, isPinned: Topmost, showGlyphs: showGlyphs);
+            return;
+        }
+        if (_captionOverlay is null)
+        {
+            _captionOverlay = new CaptionOverlayWindow { Owner = this };
+            _captionOverlay.PinToggleRequested += QueueToggleTopmost;
+            _captionOverlay.MinimizeRequested += MinimizeManagerWindow;
+            _captionOverlay.MaximizeToggleRequested += ToggleMaximize;
+            _captionOverlay.CloseRequested += HideToTray;
+            _captionOverlay.DragMoveRequested += BeginWindowDragMove;
+        }
+        // Never set _captionOverlay.Topmost independently: owned windows automatically
+        // follow Owner's Topmost Z-band, and setting Topmost on an owned window causes
+        // Windows to keep the Owner stuck in HWND_TOPMOST after unpinning.
+        _captionOverlay.SyncToHost(ClientArea, visible: true, isPinned: Topmost, showGlyphs: showGlyphs);
+    }
+
+    private void QueueToggleTopmost()
+    {
+        if (Dispatcher.HasShutdownStarted || Dispatcher.HasShutdownFinished) return;
+        // Run outside CaptionOverlayWindow's PreviewMouseLeftButtonDown call stack so
+        // closing the owned overlay completes cleanly before demoting Owner out of TOPMOST.
+        _ = Dispatcher.BeginInvoke(DispatcherPriority.Normal, new Action(ToggleTopmost));
+    }
+
+    private void ToggleTopmost()
+    {
+        var nextTopmost = !Topmost;
+        var ownerHwnd = new WindowInteropHelper(this).Handle;
+        if (!nextTopmost)
+        {
+            // Destroy the owned overlay first, demote Owner out of the HWND_TOPMOST band,
+            // and only recreate the fresh overlay on ContextIdle after Win32 finishes
+            // processing WM_DESTROY + WM_WINDOWPOSCHANGED for the old topmost group.
+            CloseCaptionOverlay();
+            Topmost = false;
+            if (ownerHwnd != IntPtr.Zero)
+            {
+                NativeMethods.SetWindowPos(ownerHwnd, NativeMethods.HWND_NOTOPMOST, 0, 0, 0, 0,
+                    NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE);
+            }
+            _ = Dispatcher.BeginInvoke(DispatcherPriority.ContextIdle, new Action(() =>
+            {
+                if (_isClosing) return;
+                if (!Topmost && ownerHwnd != IntPtr.Zero)
+                {
+                    NativeMethods.SetWindowPos(ownerHwnd, NativeMethods.HWND_NOTOPMOST, 0, 0, 0, 0,
+                        NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE);
+                }
+                SyncCaptionOverlay();
+            }));
+        }
+        else
+        {
+            Topmost = true;
+            if (ownerHwnd != IntPtr.Zero)
+            {
+                NativeMethods.SetWindowPos(ownerHwnd, NativeMethods.HWND_TOPMOST, 0, 0, 0, 0,
+                    NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE);
+            }
+            SyncCaptionOverlay();
+        }
+    }
+
+    private void CloseCaptionOverlay()
+    {
+        if (_captionOverlay is null) return;
+        try
+        {
+            _captionOverlay.Owner = null;
+            _captionOverlay.Close();
+        }
+        catch { /* Ignore shutdown races */ }
+        _captionOverlay = null;
+    }
+
+    private void BeginWindowDragMove()
+    {
+        if (IsJNestProtected || _isClosing || WindowState == WindowState.Minimized) return;
+        var hwnd = new WindowInteropHelper(this).Handle;
+        if (hwnd == IntPtr.Zero) return;
+        _isTitleBarInteraction = true;
+        try
+        {
+            NativeMethods.ReleaseCapture();
+            NativeMethods.SendMessage(hwnd, NativeMethods.WM_NCLBUTTONDOWN,
+                new IntPtr(NativeMethods.HTCAPTION), IntPtr.Zero);
+        }
+        catch { /* Ignore drag interruptions */ }
+        finally
+        {
+            _isTitleBarInteraction = false;
+            QueueOverlayBoundsUpdate();
+        }
     }
 
     private readonly DispatcherTimer _statusResetTimer = new() { Interval = TimeSpan.FromSeconds(3) };
@@ -144,6 +268,9 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         // Never alter account names, version numbers or embedded periods.
         message = message.TrimEnd().TrimEnd('。');
         StatusMessageText.Text = message;
+        StatusMessageText.Visibility = string.IsNullOrWhiteSpace(message)
+            ? Visibility.Collapsed
+            : Visibility.Visible;
         _pendingStatusText = message;
         _pendingMessageEntry = messageEntry;
         _statusResetTimer.Interval = duration ?? TimeSpan.FromSeconds(3);
@@ -156,7 +283,10 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             return;
         _statusResetTimer.Stop();
         if (_pendingStatusText is not null && StatusMessageText.Text == _pendingStatusText)
+        {
             StatusMessageText.Text = string.Empty;
+            StatusMessageText.Visibility = Visibility.Collapsed;
+        }
         _pendingStatusText = null;
         _pendingMessageEntry = null;
     }
@@ -273,11 +403,13 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             {
                 NativeMethods.SetWindowLongPtr(shellHandle, NativeMethods.GWLP_HWNDPARENT, IntPtr.Zero);
             }
+            CloseCaptionOverlay();
             CloseTaskbarAnchor();
             DiagnosticLogService.WriteActivityEvent("shutdown-cleanup-completed");
         }
         catch (Exception exception)
         {
+            CloseCaptionOverlay();
             CloseTaskbarAnchor();
             DiagnosticLogService.WriteErrorEvent("shutdown-detach", exception);
             throw;
@@ -297,6 +429,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             _overlayBoundsUpdatePending = false;
             SyncTaskbarAnchorBounds();
             WindowHost.UpdateOverlayBounds();
+            SyncCaptionOverlay();
         }));
     }
 
@@ -322,8 +455,9 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         if (WindowState != WindowState.Normal) return;
         if (collapsing)
         {
-            var targetWidth = Math.Round((Height - 108) * 1.50) + 64;
-            var newWidth = Math.Min(Width, Math.Max(MinWidth, targetWidth));
+            // Keep the hosted WeChat width (895 DIP) unchanged when collapsing the 220 DIP
+            // sidebar to the 64 DIP rail (156 DIP delta) so the frame narrows naturally.
+            var newWidth = Math.Max(MinWidth, Width - 156);
             if (newWidth >= Width) { _collapsedAppliedWidth = 0; return; }
             _collapseRestoreWidth = Width;
             _collapseRestoreLeft = Left;
@@ -353,18 +487,12 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         if (IsSidebarCollapsed == collapsed) return;
         IsSidebarCollapsed = collapsed;
         SidebarWeChatVersionFooter.Visibility = collapsed ? Visibility.Collapsed : Visibility.Visible;
-        SidebarColumn.Width = new GridLength(collapsed ? 64 : 230);
-        // Expanded avatar center: 42 DIP. Collapsed rail center: 32 DIP.
-        // Keep the 30-DIP logo centered on the visible avatar column.
-        BrandHeaderPanel.Margin = new Thickness(collapsed ? 17 : 27, 0, 0, 0);
-        SidebarHeading.Visibility = collapsed ? Visibility.Collapsed : Visibility.Visible;
-        // No tooltip: it could overflow the window when the sidebar is collapsed.
-        SidebarToggleButton.HorizontalAlignment = collapsed ? HorizontalAlignment.Center : HorizontalAlignment.Right;
-        SidebarToggleButton.Margin = collapsed ? new Thickness(0) : new Thickness(0, 0, 10, 0);
-        // Frame sizing for a collapse lives in AdjustFrameForSidebar (toggle
-        // path only); this method stays frame-neutral so maximize/restore
-        // never resize the window. The overlay reflow below repositions the
-        // client into the resized workspace.
+        SidebarColumn.Width = new GridLength(collapsed ? 64 : 220);
+        BrandHeaderPanel.Visibility = collapsed ? Visibility.Collapsed : Visibility.Visible;
+        MainMenuButton.Visibility = collapsed ? Visibility.Collapsed : Visibility.Visible;
+        SidebarHeading.Visibility = Visibility.Collapsed;
+        SidebarHeaderActions.HorizontalAlignment = collapsed ? HorizontalAlignment.Center : HorizontalAlignment.Right;
+        SidebarHeaderActions.Margin = collapsed ? new Thickness(0) : new Thickness(0, 0, 10, 0);
         QueueOverlayBoundsUpdate();
     }
 
@@ -372,6 +500,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     {
         if (WindowState == WindowState.Maximized)
         {
+            RootChromeBorder.Padding = SystemParameters.WindowResizeBorderThickness;
             if (!_wasMaximized)
                 _sidebarCollapsedBeforeMaximize = IsSidebarCollapsed;
             _wasMaximized = true;
@@ -381,8 +510,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         }
         else if (WindowState == WindowState.Normal)
         {
-            SidebarToggleButton.IsEnabled = true;
-            SidebarToggleButton.Visibility = Visibility.Visible;
+            RootChromeBorder.Padding = new Thickness(0);
             if (_wasMaximized)
             {
                 _wasMaximized = false;
@@ -418,6 +546,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         // 系统托盘图标仍然保留，作为额外入口，而不是“最小化到托盘”的替代任务栏行为。
         if (isMinimized)
         {
+            SyncCaptionOverlay();
             return;
         }
 
@@ -425,6 +554,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         {
             if (_isClosing || IsJNestProtected) return;
             WindowHost.UpdateOverlayBounds();
+            SyncCaptionOverlay();
             if (_windowsUnlockRecoveryPending) QueueWindowsSessionUnlockRecovery();
             if (GetTopmostHostedModal() is not null)
             {
@@ -1775,6 +1905,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         PopOutButton.ToolTip = "将当前客户端恢复为桌面独立窗口";
         EmptyState.Visibility = Visibility.Collapsed;
         WindowHost.Visibility = Visibility.Visible;
+        SyncCaptionOverlay();
         // A single strict HWND verification may fail while the native window
         // is still settling into the host. Do not report a disconnection here:
         // confirm through the existing two delayed refresh attempts instead.
@@ -2096,14 +2227,15 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
     private void OpenMainMenu_Click(object sender, RoutedEventArgs e)
     {
-        // Both horizontal coordinates are relative to the close button,
-        // whose right edge tracks the main window's right edge.
-        MainMenuPopup.PlacementTarget = CloseWindowButton;
+        // Flush-align the 200-DIP menu centered inside the 220-DIP sidebar (10 DIP inset
+        // from both the left window edge and the sidebar divider). BrandHeaderPanel has
+        // Margin.Left=18, so x=-8 lands cleanly at 10 DIP from the left edge.
+        MainMenuPopup.PlacementTarget = BrandHeaderPanel;
         MainMenuPopup.Placement = PlacementMode.Custom;
         MainMenuPopup.CustomPopupPlacementCallback = (popupSize, targetSize, offset) =>
         [
             new CustomPopupPlacement(
-                new Point(targetSize.Width - popupSize.Width - 8, targetSize.Height + 4),
+                new Point(-8, targetSize.Height + 12),
                 PopupPrimaryAxis.Horizontal)
         ];
         MainMenuPopup.HorizontalOffset = 0;
@@ -2150,6 +2282,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         EmptyStateTitle.Text = title;
         EmptyStateDescription.Text = description;
         EmptyState.Visibility = Visibility.Visible;
+        SyncCaptionOverlay();
     }
 
     private void QueueHostedWindowRefresh(ClientWindowEntry entry, bool showVerified = false)
@@ -2239,7 +2372,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
                 else fallbackWeChatVersion ??= entry.ClientVersion;
             }
         }
-        WindowCountText.Text = $"发现 {online} 个窗口 • 已接入 {attached} 个";
+        WindowCountText.Text = $"已接入 {attached} 个窗口";
         ApplySidebarWeChatVersion(verifiedWeChatVersion ?? fallbackWeChatVersion);
     }
 
@@ -2258,12 +2391,12 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     {
         if (string.IsNullOrWhiteSpace(version))
         {
-            SidebarWeChatVersionText.Text = "本机微信版本：未检测到";
+            SidebarWeChatVersionText.Text = "微信版本：未检测到";
             return;
         }
 
         var normalizedVersion = version.Trim().TrimStart('v', 'V');
-        SidebarWeChatVersionText.Text = $"本机微信版本：v{normalizedVersion}";
+        SidebarWeChatVersionText.Text = $"微信版本：v{normalizedVersion}";
     }
 
     private void LoadPreviewEntries()
@@ -2987,6 +3120,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     private void HideToTray()
     {
         if (_isClosing || _allExitInProgress || _clientExitInProgress) return;
+        _captionOverlay?.SyncToHost(ClientArea, visible: false, isPinned: Topmost, showGlyphs: false);
         WindowHost.HandleOwnerWindowStateChanged(true);
         _clockTimer.Stop();
         if (_taskbarAnchor is not null)
@@ -3001,7 +3135,18 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     private void Close_Click(object sender, RoutedEventArgs e) => Close();
 
     private void ToggleMaximize()
-        => WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
+    {
+        var hwnd = new WindowInteropHelper(this).Handle;
+        if (hwnd != IntPtr.Zero && IsVisible)
+        {
+            var cmd = WindowState == WindowState.Maximized
+                ? NativeMethods.SC_RESTORE
+                : NativeMethods.SC_MAXIMIZE;
+            NativeMethods.PostMessage(hwnd, NativeMethods.WM_SYSCOMMAND, new IntPtr(cmd), IntPtr.Zero);
+            return;
+        }
+        WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
+    }
 
     private void OnPropertyChanged([CallerMemberName] string? propertyName = null)
         => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(propertyName));

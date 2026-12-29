@@ -40,6 +40,17 @@ public partial class MainWindow
         EnsureMainWindowTaskbarButton();
         ApplyJNestTaskbarIcon();
         var handle = new WindowInteropHelper(this).Handle;
+        // Strip WS_SYSMENU so Windows never paints a classic caption close button over
+        // GlassFrameThickness=-1 while keeping WS_CAPTION | WS_THICKFRAME for Win11 DWM corners.
+        var style = NativeMethods.GetWindowLongPtr(handle, NativeMethods.GWL_STYLE).ToInt64();
+        NativeMethods.SetWindowLongPtr(handle, NativeMethods.GWL_STYLE,
+            new IntPtr(unchecked((nint)(style & ~NativeMethods.WS_SYSMENU))));
+        var cornerPreference = NativeMethods.DWMWCP_ROUND;
+        NativeMethods.DwmSetWindowAttribute(
+            handle,
+            NativeMethods.DWMWA_WINDOW_CORNER_PREFERENCE,
+            ref cornerPreference,
+            sizeof(int));
         _windowSource = HwndSource.FromHwnd(handle);
         if (_windowSource is not null)
         {
@@ -631,8 +642,14 @@ public partial class MainWindow
             && now - previous < AccountToastCooldown) return;
         _lastAccountToast[entry] = now;
         var isProtected = IsJNestProtected;
-        var title = isProtected ? "JNest · 新消息" : entry.DisplayName;
-        var body = isProtected ? "解锁 JNest 后查看" : "收到新消息";
+        var channelLabel = entry.Kind == ClientKind.WhatsApp ? "WhatsApp" : "微信";
+        var title = isProtected ? "JNest · 新消息" : $"{entry.DisplayName} · {channelLabel}";
+        var unreadCount = entry.MessageAlertCount;
+        var body = isProtected
+            ? "解锁 JNest 后查看"
+            : unreadCount > 0
+                ? $"有 {unreadCount} 条未读消息 · 点击快速切换"
+                : "收到新消息 · 点击快速切换";
         try
         {
             var toast = new ToastContentBuilder()

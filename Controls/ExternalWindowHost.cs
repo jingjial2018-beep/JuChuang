@@ -10,9 +10,9 @@ using JuChuang.Services;
 namespace JuChuang.Controls;
 
 /// <summary>
-/// Keeps native client windows visually inside the WPF surface while leaving
-/// them as top-level windows.  WeChat 4.x changes to its inactive palette when
-/// re-parented as WS_CHILD, so visual hosting preserves the native appearance.
+/// Hosts native client windows inside the WPF surface using true SetParent + WS_CHILD
+/// embedding first (single-layer, zero floating feel, Win11 native DWM corners) and
+/// falls back seamlessly to top-level overlay hosting if a client rejects SetParent.
 /// </summary>
 public sealed class ExternalWindowHost : HwndHost
 {
@@ -46,7 +46,128 @@ public sealed class ExternalWindowHost : HwndHost
     private IntPtr _holePunchOwnerTarget;
     private (int OwnerW, int OwnerH, int HoleL, int HoleT, int HoleR, int HoleB, bool Maximized, uint Dpi) _lastOwnerHoleKey;
     private (IntPtr Handle, int ClientW, int ClientH, HostInsets Insets) _lastClientClipKey;
+    private readonly ConcurrentDictionary<IntPtr, (int X, int Y)> _lastChildScreenPos = [];
+    private readonly ConcurrentDictionary<IntPtr, byte> _centeredPopups = [];
     private int _trailingTimerQueued;
+    private long _lastChildControlSyncTicks;
+
+    public event Action? ChildRequestedMinimize;
+    public event Action? ChildRequestedMaximizeToggle;
+    public event Action? ChildRequestedClose;
+    public event Action? ChildRequestedDragMove;
+
+    private static bool TryEnableDwmNcDisabled(IntPtr hwnd, bool disable)
+    {
+        var policy = disable ? NativeMethods.DWMNCRP_DISABLED : NativeMethods.DWMNCRP_USEWINDOWSTYLE;
+        return NativeMethods.DwmSetWindowAttribute(hwnd, NativeMethods.DWMWA_NCRENDERING_POLICY, ref policy, sizeof(int)) == 0;
+    }
+
+    private void NotifyChildActive(IntPtr handle, bool active)
+    {
+        if (handle == IntPtr.Zero || !NativeMethods.IsWindow(handle)
+            || !_hostedWindows.TryGetValue(handle, out var state) || !state.IsChildHosted
+            || IsClientHung(handle, active ? "child-activate" : "child-deactivate"))
+            return;
+        NativeMethods.PostMessage(handle, NativeMethods.WM_NCACTIVATE, new IntPtr(active ? 1 : 0), IntPtr.Zero);
+        NativeMethods.PostMessage(handle, NativeMethods.WM_ACTIVATE,
+            new IntPtr(active ? NativeMethods.WA_ACTIVE : NativeMethods.WA_INACTIVE), IntPtr.Zero);
+    }
+
+    private void ScheduleChildActiveReinforcement(IntPtr handle)
+    {
+        _ = ReinforceChildActiveAsync(handle);
+    }
+
+    private async Task ReinforceChildActiveAsync(IntPtr handle)
+    {
+        try
+        {
+            await Task.Delay(80);
+            if (Dispatcher.HasShutdownStarted || Dispatcher.HasShutdownFinished) return;
+            await Dispatcher.InvokeAsync(() =>
+            {
+                if (_currentHandle != handle || _ownerMinimized || _modalDialogSuppressionCount != 0
+                    || !IsManagerContextForeground)
+                    return;
+                NotifyChildActive(handle, active: true);
+                SyncChildScreenPosition(handle, force: true);
+            }, DispatcherPriority.Background);
+        }
+        catch
+        {
+            // Ignore shutdown races.
+        }
+    }
+
+    private bool HandleChildTitleBarControlAction(IntPtr handle)
+    {
+        if (handle == IntPtr.Zero || handle != _currentHandle
+            || _ownerMinimized || _modalDialogSuppressionCount != 0
+            || !_hostedWindows.TryGetValue(handle, out var state) || !state.IsChildHosted
+            || !NativeMethods.IsWindow(handle))
+            return false;
+
+        var now = Environment.TickCount64;
+        if (NativeMethods.IsIconic(handle))
+        {
+            NativeMethods.ShowWindowAsync(handle, NativeMethods.SW_RESTORE);
+            if (now - _lastChildControlSyncTicks >= 350)
+            {
+                _lastChildControlSyncTicks = now;
+                ChildRequestedMinimize?.Invoke();
+            }
+            return true;
+        }
+        if (NativeMethods.IsZoomed(handle))
+        {
+            NativeMethods.ShowWindowAsync(handle, NativeMethods.SW_RESTORE);
+            if (now - _lastChildControlSyncTicks >= 350)
+            {
+                _lastChildControlSyncTicks = now;
+                ChildRequestedMaximizeToggle?.Invoke();
+            }
+            return true;
+        }
+        if (!NativeMethods.IsWindowVisible(handle))
+        {
+            NativeMethods.ShowWindowAsync(handle, NativeMethods.SW_SHOW);
+            if (now - _lastChildControlSyncTicks >= 350)
+            {
+                _lastChildControlSyncTicks = now;
+                ChildRequestedClose?.Invoke();
+            }
+            return true;
+        }
+        return false;
+    }
+
+    public void NotifyOwnerActivationChanged(bool active)
+    {
+        if (_currentHandle == IntPtr.Zero || _ownerMinimized || _modalDialogSuppressionCount != 0) return;
+        NotifyChildActive(_currentHandle, active);
+        if (active) SyncChildScreenPosition(_currentHandle);
+    }
+
+    private void SyncChildScreenPosition(IntPtr handle, bool force = false)
+    {
+        if (handle == IntPtr.Zero || handle != _currentHandle
+            || _hostHandle == IntPtr.Zero
+            || !_hostedWindows.TryGetValue(handle, out var state) || !state.IsChildHosted
+            || _ownerMinimized || _modalDialogSuppressionCount != 0
+            || !NativeMethods.IsWindow(handle) || IsClientHung(handle, "sync-wm-move")
+            || IsParkedOffScreen(handle))
+            return;
+        // Read the synchronous host container's screen origin instead of the async-moved
+        // child HWND so WeChat Qt's cached screen geometry (used to center image viewers,
+        // context menus, and emoji popups) never lags behind SWP_ASYNCWINDOWPOS.
+        var origin = new NativeMethods.POINT();
+        if (!NativeMethods.ClientToScreen(_hostHandle, ref origin)) return;
+        var pos = (origin.X, origin.Y);
+        if (!force && _lastChildScreenPos.TryGetValue(handle, out var prev) && prev == pos) return;
+        _lastChildScreenPos[handle] = pos;
+        NativeMethods.PostMessage(handle, NativeMethods.WM_MOVE, IntPtr.Zero,
+            ChildEmbedPolicy.PackScreenPoint(pos.X, pos.Y));
+    }
 
     public void SetTaskbarAnchorHandle(IntPtr anchorHandle)
         => _taskbarAnchorHandle = anchorHandle;
@@ -248,6 +369,7 @@ public sealed class ExternalWindowHost : HwndHost
         if (newlyHosted)
         {
             var originalOwner = NativeMethods.GetWindow(handle, NativeMethods.GW_OWNER);
+            var originalParent = NativeMethods.GetParent(handle);
             var originalStyle = NativeMethods.GetWindowLongPtr(handle, NativeMethods.GWL_STYLE);
             var originalExStyle = NativeMethods.GetWindowLongPtr(handle, NativeMethods.GWL_EXSTYLE);
             var wasMinimized = (originalStyle.ToInt64() & NativeMethods.WS_MINIMIZE) != 0;
@@ -268,19 +390,53 @@ public sealed class ExternalWindowHost : HwndHost
 
             var nativeChrome = NativeMethods.CaptureNativeChromeState(handle);
             var ownerRoot = GetClientOwnerRoot();
-            // Establish ownership before a background client becomes visible.
-            // SW_RESTORE activates the window even when later positioning uses NOACTIVATE.
-            if (!makeActive && ownerRoot != IntPtr.Zero)
-                NativeMethods.SetWindowLongPtr(handle, NativeMethods.GWLP_HWNDPARENT, ownerRoot);
             var backgroundShowCommand = wasMinimized
                 ? NativeMethods.SW_SHOWNOACTIVATE : NativeMethods.SW_SHOWNA;
-            NativeMethods.ShowWindow(handle, makeActive ? NativeMethods.SW_RESTORE : backgroundShowCommand);
+            var prevForeground = !makeActive ? NativeMethods.GetForegroundWindow() : IntPtr.Zero;
 
             var insetReferenceRect = originalRect;
-            if (wasMinimized && NativeMethods.GetWindowRect(handle, out var restoredRect)
-                && restoredRect.Width > 0 && restoredRect.Height > 0)
+
+            // Attempt true cross-process SetParent + WS_CHILD embedding first (no floating overlay,
+            // no hole-punching). Strip WS_MINIMIZE via ChildEmbedPolicy BEFORE reparenting so a
+            // minimized background client restores cleanly without stealing foreground focus.
+            var childEmbedded = false;
+            var childStyle = ChildEmbedPolicy.CreateChildStyle(originalStyle);
+            var childExStyle = ChildEmbedPolicy.CreateChildExtendedStyle(originalExStyle);
+            NativeMethods.SetWindowLongPtr(handle, NativeMethods.GWL_STYLE, childStyle);
+            NativeMethods.SetWindowLongPtr(handle, NativeMethods.GWL_EXSTYLE, childExStyle);
+            NativeMethods.SetParent(handle, _hostHandle);
+            if (NativeMethods.GetParent(handle) == _hostHandle)
             {
-                insetReferenceRect = restoredRect;
+                childEmbedded = true;
+                TryEnableDwmNcDisabled(handle, disable: true);
+                NativeMethods.SetWindowRgn(handle, IntPtr.Zero, true);
+                NativeMethods.SetWindowPos(
+                    handle,
+                    IntPtr.Zero,
+                    0, 0, 0, 0,
+                    NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE
+                    | NativeMethods.SWP_NOZORDER | NativeMethods.SWP_NOACTIVATE
+                    | NativeMethods.SWP_FRAMECHANGED | NativeMethods.SWP_SHOWWINDOW);
+                if (!makeActive && prevForeground != IntPtr.Zero && NativeMethods.IsWindow(prevForeground)
+                    && NativeMethods.GetForegroundWindow() != prevForeground)
+                {
+                    NativeMethods.SetForegroundWindow(prevForeground);
+                }
+                DiagnosticLogService.WriteActivityEvent($"host-child-embed-ok hwnd=0x{handle.ToInt64():X}");
+            }
+            else
+            {
+                // Roll back style and fall back to legacy top-level overlay hosting.
+                NativeMethods.SetWindowLongPtr(handle, NativeMethods.GWL_STYLE, originalStyle);
+                NativeMethods.SetWindowLongPtr(handle, NativeMethods.GWL_EXSTYLE, originalExStyle);
+                if (!makeActive && ownerRoot != IntPtr.Zero)
+                    NativeMethods.SetWindowLongPtr(handle, NativeMethods.GWLP_HWNDPARENT, ownerRoot);
+                NativeMethods.ShowWindow(handle, makeActive ? NativeMethods.SW_RESTORE : backgroundShowCommand);
+                if (wasMinimized && NativeMethods.GetWindowRect(handle, out var restoredRect)
+                    && restoredRect.Width > 0 && restoredRect.Height > 0)
+                {
+                    insetReferenceRect = restoredRect;
+                }
             }
 
             var state = new HostedWindowState(
@@ -291,37 +447,40 @@ public sealed class ExternalWindowHost : HwndHost
                 CalculateHostInsets(handle, insetReferenceRect),
                 nativeChrome,
                 disableMaximize,
-                centerInHost);
+                centerInHost,
+                childEmbedded,
+                originalParent);
 
-            NativeMethods.ApplyNativeChromeState(handle, nativeChrome);
-            NativeMethods.SetWindowLongPtr(
-                handle,
-                NativeMethods.GWL_STYLE,
-                CreateOverlayStyle(state.Style, isVisible: true, disableMaximize: state.DisableMaximize));
-            NativeMethods.SetWindowLongPtr(
-                handle,
-                NativeMethods.GWL_EXSTYLE,
-                CreateOverlayExtendedStyle(state.ExtendedStyle));
-            if (makeActive && ownerRoot != IntPtr.Zero)
+            if (!childEmbedded)
             {
-                NativeMethods.SetWindowLongPtr(handle, NativeMethods.GWLP_HWNDPARENT, ownerRoot);
+                NativeMethods.ApplyNativeChromeState(handle, nativeChrome);
+                NativeMethods.SetWindowLongPtr(
+                    handle,
+                    NativeMethods.GWL_STYLE,
+                    CreateOverlayStyle(state.Style, isVisible: true, disableMaximize: state.DisableMaximize));
+                NativeMethods.SetWindowLongPtr(
+                    handle,
+                    NativeMethods.GWL_EXSTYLE,
+                    CreateOverlayExtendedStyle(state.ExtendedStyle));
+                if (makeActive && ownerRoot != IntPtr.Zero)
+                {
+                    NativeMethods.SetWindowLongPtr(handle, NativeMethods.GWLP_HWNDPARENT, ownerRoot);
+                }
+                var attachZOrderFlags = !IsZOrderSuppressed
+                    && IsManagerForegroundWindow(NativeMethods.GetForegroundWindow(), handle)
+                    ? 0u
+                    : NativeMethods.SWP_NOZORDER;
+                NativeMethods.SetWindowPos(
+                    handle,
+                    NativeMethods.HWND_TOP,
+                    0,
+                    0,
+                    0,
+                    0,
+                    NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE
+                    | NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_FRAMECHANGED | attachZOrderFlags);
+                NativeMethods.SetWindowRgn(handle, IntPtr.Zero, true);
             }
-            var attachZOrderFlags = !IsZOrderSuppressed
-                && IsManagerForegroundWindow(NativeMethods.GetForegroundWindow(), handle)
-                ? 0u
-                : NativeMethods.SWP_NOZORDER;
-            NativeMethods.SetWindowPos(
-                handle,
-                NativeMethods.HWND_TOP,
-                0,
-                0,
-                0,
-                0,
-                NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE
-                | NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_FRAMECHANGED | attachZOrderFlags);
-            // 保留客户端完整原生样式：不清除标题栏/边框/圆角，仅在接入时清掉
-            // 可能残留的旧裁剪区域，后续由 ApplyClipRegion 重新设定圆角裁剪。
-            NativeMethods.SetWindowRgn(handle, IntPtr.Zero, true);
             if (!_hostedWindows.TryAdd(handle, state)) return false;
         }
 
@@ -356,8 +515,31 @@ public sealed class ExternalWindowHost : HwndHost
         var ownerRoot = GetOwnerRoot();
         ParkHostedWindows(exceptHandle: handle);
 
+        var previousCurrent = _currentHandle;
         _currentHandle = handle;
         if (IsClientHung(handle, "show")) return false;
+        if (_hostedWindows.TryGetValue(handle, out var showState) && showState.IsChildHosted)
+        {
+            RestoreSolidShell();
+            if (!_ownerMinimized && _modalDialogSuppressionCount == 0)
+            {
+                var alreadyActiveAndVisible = previousCurrent == handle
+                    && NativeMethods.GetParent(handle) == _hostHandle
+                    && NativeMethods.IsWindowVisible(handle)
+                    && !IsParkedOffScreen(handle);
+                if (!alreadyActiveAndVisible)
+                {
+                    _lastChildScreenPos.TryRemove(handle, out _);
+                    ResizeCurrentWindow();
+                    NativeMethods.ShowWindowAsync(handle, NativeMethods.SW_SHOW);
+                    NotifyChildActive(handle, active: true);
+                    SyncChildScreenPosition(handle, force: true);
+                    ScheduleChildActiveReinforcement(handle);
+                }
+                RestoreOwnedLoginDialog(handle);
+            }
+            return NativeMethods.IsWindow(handle) && NativeMethods.GetParent(handle) == _hostHandle;
+        }
         if (!_ownerMinimized && _modalDialogSuppressionCount == 0)
         {
             _lastClientClipKey = default;
@@ -396,6 +578,20 @@ public sealed class ExternalWindowHost : HwndHost
             return false;
         }
 
+        if (_hostedWindows.TryGetValue(handle, out var refreshState) && refreshState.IsChildHosted)
+        {
+            if (!_ownerMinimized && _modalDialogSuppressionCount == 0)
+            {
+                if (!skipResizeAndShow)
+                {
+                    ResizeCurrentWindow();
+                    NativeMethods.ShowWindowAsync(handle, NativeMethods.SW_SHOW);
+                }
+                NotifyChildActive(handle, active: true);
+                SyncChildScreenPosition(handle, force: true);
+            }
+            return NativeMethods.IsWindow(handle) && NativeMethods.GetParent(handle) == _hostHandle;
+        }
         if (!_ownerMinimized && _modalDialogSuppressionCount == 0)
         {
             NativeMethods.GetWindowThreadProcessId(handle, out var refreshPid);
@@ -427,6 +623,12 @@ public sealed class ExternalWindowHost : HwndHost
         {
             if (hostedHandle == exceptHandle || !NativeMethods.IsWindow(hostedHandle)) continue;
             if (IsClientHung(hostedHandle, "park")) continue;
+            if (_hostedWindows.TryGetValue(hostedHandle, out var parkState) && parkState.IsChildHosted)
+            {
+                NotifyChildActive(hostedHandle, active: false);
+                ParkWindowOffScreen(hostedHandle, popupSnapshot);
+                continue;
+            }
             if (clientOwnerRoot != IntPtr.Zero
                 && NativeMethods.GetWindow(hostedHandle, NativeMethods.GW_OWNER) != clientOwnerRoot)
             {
@@ -457,9 +659,15 @@ public sealed class ExternalWindowHost : HwndHost
     {
         if (_currentHandle != IntPtr.Zero && !_ownerMinimized
             && _modalDialogSuppressionCount == 0
-            && _hostedWindows.ContainsKey(_currentHandle)
+            && _hostedWindows.TryGetValue(_currentHandle, out var state)
             && NativeMethods.IsWindow(_currentHandle))
         {
+            if (state.IsChildHosted)
+            {
+                NotifyChildActive(_currentHandle, active: true);
+                SyncChildScreenPosition(_currentHandle);
+                return;
+            }
             ActivateHostedWindow(_currentHandle);
         }
     }
@@ -480,6 +688,16 @@ public sealed class ExternalWindowHost : HwndHost
             && _currentHandle != IntPtr.Zero && NativeMethods.IsWindow(_currentHandle)
             && !IsClientHung(_currentHandle, "minimize-restore"))
         {
+            if (_hostedWindows.TryGetValue(_currentHandle, out var restoreState) && restoreState.IsChildHosted)
+            {
+                _lastChildScreenPos.TryRemove(_currentHandle, out _);
+                ResizeCurrentWindow();
+                NativeMethods.ShowWindowAsync(_currentHandle, NativeMethods.SW_SHOW);
+                NotifyChildActive(_currentHandle, active: true);
+                SyncChildScreenPosition(_currentHandle);
+                RestoreOwnedLoginDialog(_currentHandle, "minimize-restore");
+                return;
+            }
             _lastClientClipKey = default;
             ResizeCurrentWindow();
             NativeMethods.ShowWindow(_currentHandle, NativeMethods.SW_SHOW);
@@ -512,6 +730,17 @@ public sealed class ExternalWindowHost : HwndHost
         if (_modalDialogSuppressionCount != 0 || _ownerMinimized
             || _currentHandle == IntPtr.Zero || !NativeMethods.IsWindow(_currentHandle)
             || IsClientHung(_currentHandle, "modal-resume")) return;
+
+        if (_hostedWindows.TryGetValue(_currentHandle, out var resumeState) && resumeState.IsChildHosted)
+        {
+            _lastChildScreenPos.TryRemove(_currentHandle, out _);
+            ResizeCurrentWindow();
+            NativeMethods.ShowWindowAsync(_currentHandle, NativeMethods.SW_SHOW);
+            NotifyChildActive(_currentHandle, active: true);
+            SyncChildScreenPosition(_currentHandle);
+            RestoreOwnedLoginDialog(_currentHandle, "modal-resume");
+            return;
+        }
 
         _lastClientClipKey = default;
         ResizeCurrentWindow();
@@ -589,6 +818,33 @@ public sealed class ExternalWindowHost : HwndHost
             return false;
         }
 
+        if (state.IsChildHosted)
+        {
+            // Restore top-level classic style BEFORE detaching SetParent so the
+            // child HWND is never destroyed when the host container closes.
+            TryEnableDwmNcDisabled(handle, disable: false);
+            var restoredStyle = ChildEmbedPolicy.CreateRestoredTopLevelStyle(state.Style);
+            NativeMethods.SetWindowLongPtr(handle, NativeMethods.GWL_EXSTYLE, state.ExtendedStyle);
+            NativeMethods.SetWindowLongPtr(handle, NativeMethods.GWL_STYLE, restoredStyle);
+            var targetParent = state.OriginalParent != IntPtr.Zero && NativeMethods.IsWindow(state.OriginalParent)
+                ? state.OriginalParent
+                : IntPtr.Zero;
+            NativeMethods.SetParent(handle, targetParent);
+            NativeMethods.SetWindowRgn(handle, IntPtr.Zero, true);
+            NativeMethods.ApplyNativeChromeState(handle, state.ChromeState);
+            NativeMethods.ShowWindow(handle,
+                bringToFront ? NativeMethods.SW_RESTORE : NativeMethods.SW_SHOWNOACTIVATE);
+            NativeMethods.SetWindowPos(handle,
+                bringToFront ? NativeMethods.HWND_TOP : IntPtr.Zero,
+                left, top, width, height,
+                (bringToFront ? 0u : NativeMethods.SWP_NOZORDER | NativeMethods.SWP_NOACTIVATE)
+                | NativeMethods.SWP_FRAMECHANGED | NativeMethods.SWP_SHOWWINDOW);
+            ReleaseOwnedLoginDialog(handle);
+            RemoveHostedTracking(handle);
+            if (bringToFront) NativeMethods.SetForegroundWindow(handle);
+            return !NativeMethods.IsChild(_hostHandle, handle) && NativeMethods.GetParent(handle) != _hostHandle;
+        }
+
         NativeMethods.ShowWindow(handle, NativeMethods.SW_HIDE);
         var regionCleared = NativeMethods.SetWindowRgn(handle, IntPtr.Zero, true);
         NativeMethods.SetWindowLongPtr(handle, NativeMethods.GWLP_HWNDPARENT, state.Owner);
@@ -623,6 +879,7 @@ public sealed class ExternalWindowHost : HwndHost
         _lastLocationEventTicks.TryRemove(handle, out _);
         _lastClipRepairTicks.TryRemove(handle, out _);
         _trailingLocationRechecks.TryRemove(handle, out _);
+        _lastChildScreenPos.TryRemove(handle, out _);
         if (_currentHandle == handle) _currentHandle = IntPtr.Zero;
     }
 
@@ -706,6 +963,56 @@ public sealed class ExternalWindowHost : HwndHost
 
         var origin = new NativeMethods.POINT();
         if (!NativeMethods.ClientToScreen(_hostHandle, ref origin)) return;
+
+        if (state.IsChildHosted)
+        {
+            RestoreSolidShell();
+            if (NativeMethods.IsIconic(_currentHandle) || NativeMethods.IsZoomed(_currentHandle))
+            {
+                NativeMethods.ShowWindowAsync(_currentHandle, NativeMethods.SW_RESTORE);
+            }
+            if (state.CenterInHost)
+            {
+                var childW = Math.Max(1, Math.Min(state.Rect.Width, hostRect.Width));
+                var childH = Math.Max(1, Math.Min(state.Rect.Height, hostRect.Height));
+                var childX = Math.Max(0, (hostRect.Width - childW) / 2);
+                var childY = Math.Max(0, (hostRect.Height - childH) / 2);
+                NativeMethods.SetWindowPos(
+                    _currentHandle,
+                    IntPtr.Zero,
+                    childX,
+                    childY,
+                    childW,
+                    childH,
+                    NativeMethods.SWP_NOZORDER | NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_ASYNCWINDOWPOS);
+            }
+            else
+            {
+                // Compensate for WeChat Qt's own non-client invisible resize frame (typically
+                // ~7px on left/right/bottom even under WS_CHILD), matching FocusWindow's
+                // nc_insets() expansion so the visible client fills flush to all host edges.
+                var ins = MeasureChildNcInsets(_currentHandle);
+                if (ins.Left == 0 && ins.Top == 0 && ins.Right == 0 && ins.Bottom == 0)
+                    ins = state.Insets;
+                var childX = -ins.Left;
+                var childY = -ins.Top;
+                var childW = Math.Max(1, hostRect.Width + ins.Left + ins.Right);
+                var childH = Math.Max(1, hostRect.Height + ins.Top + ins.Bottom);
+                // Pure async SetWindowPos without SWP_FRAMECHANGED prevents cross-process
+                // SetParent resize deadlocks with WeChat Qt / Electron message loops.
+                NativeMethods.SetWindowPos(
+                    _currentHandle,
+                    IntPtr.Zero,
+                    childX,
+                    childY,
+                    childW,
+                    childH,
+                    NativeMethods.SWP_NOZORDER | NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_ASYNCWINDOWPOS);
+            }
+            SyncChildScreenPosition(_currentHandle);
+            return;
+        }
+
         var target = CalculateHostedBounds(state, hostRect, origin);
         var zOrderFlags = ShouldPromoteCurrentWindow() ? 0u : NativeMethods.SWP_NOZORDER;
         if (state.CenterInHost)
@@ -779,6 +1086,7 @@ public sealed class ExternalWindowHost : HwndHost
         => !_ownerMinimized && _modalDialogSuppressionCount == 0
            && handle != IntPtr.Zero && handle == _currentHandle
            && _hostedWindows.TryGetValue(handle, out var state)
+           && !state.IsChildHosted
            && !state.CenterInHost;
 
     private bool HasExpectedOwnership(IntPtr handle, bool selected, HostedWindowState state)
@@ -995,6 +1303,36 @@ public sealed class ExternalWindowHost : HwndHost
         if (IsClientHung(handle, "enforce")) return;
         var selected = _currentHandle == handle && !_ownerMinimized
             && _modalDialogSuppressionCount == 0;
+        if (state.IsChildHosted)
+        {
+            if (!selected)
+            {
+                if (!IsParkedOffScreen(handle))
+                {
+                    NotifyChildActive(handle, active: false);
+                    ParkWindowOffScreen(handle, popupSnapshot);
+                }
+                return;
+            }
+            if (NativeMethods.GetParent(handle) != _hostHandle)
+            {
+                NativeMethods.SetParent(handle, _hostHandle);
+            }
+            if (HandleChildTitleBarControlAction(handle))
+            {
+                return;
+            }
+            if (!NativeMethods.IsWindowVisible(handle))
+                NativeMethods.ShowWindowAsync(handle, NativeMethods.SW_SHOW);
+            // Only re-issue SetWindowPos when the child actually drifted from the host
+            // container, and NEVER spam WM_ACTIVATE every second (which resets WebView2 /
+            // WhatsApp keyboard focus out of input boxes).
+            if (IsParkedOffScreen(handle) || ChildNeedsRefit(handle, state))
+            {
+                ResizeCurrentWindow();
+            }
+            return;
+        }
         // 托管窗口统一保持 WS_VISIBLE：选中的在容器内显示，非选中的停靠到屏幕外。
         // 若按 selected 清除 WS_VISIBLE，非选中窗口会被"隐藏"，其标题栏无法闪烁，
         // FlashWindowEx/HSHELL_FLASH 来消息通知会失效。真正的显隐区分交给停靠位置。
@@ -1130,8 +1468,16 @@ public sealed class ExternalWindowHost : HwndHost
 
     private bool VerifyHostedWindow(IntPtr handle, bool active)
     {
-        if (!NativeMethods.IsWindow(handle) || !NativeMethods.IsWindowVisible(handle)
-            || !_hostedWindows.TryGetValue(handle, out var state)
+        if (!NativeMethods.IsWindow(handle)
+            || !_hostedWindows.TryGetValue(handle, out var state)) return false;
+        if (state.IsChildHosted)
+        {
+            // Child positioning and parking use SWP_ASYNCWINDOWPOS to prevent cross-process
+            // message-loop deadlocks, so immediate synchronous GetWindowRect checks would
+            // race with the client thread. Confirmed SetParent ownership is the invariant.
+            return NativeMethods.GetParent(handle) == _hostHandle;
+        }
+        if (!NativeMethods.IsWindowVisible(handle)
             || !HasExpectedOwnership(handle, active, state)
             || NativeMethods.GetWindowLongPtr(handle, NativeMethods.GWL_EXSTYLE)
                 != CreateOverlayExtendedStyle(state.ExtendedStyle)
@@ -1199,7 +1545,7 @@ public sealed class ExternalWindowHost : HwndHost
         _locationHook = NativeMethods.SetWinEventHook(NativeMethods.EVENT_OBJECT_LOCATIONCHANGE,
             NativeMethods.EVENT_OBJECT_LOCATIONCHANGE, IntPtr.Zero, _winEventCallback, 0, 0,
             NativeMethods.WINEVENT_OUTOFCONTEXT | NativeMethods.WINEVENT_SKIPOWNPROCESS);
-        _dialogShowHook = NativeMethods.SetWinEventHook(NativeMethods.EVENT_OBJECT_SHOW, NativeMethods.EVENT_OBJECT_SHOW,
+        _dialogShowHook = NativeMethods.SetWinEventHook(NativeMethods.EVENT_OBJECT_SHOW, NativeMethods.EVENT_OBJECT_HIDE,
             IntPtr.Zero, _winEventCallback, 0, 0,
             NativeMethods.WINEVENT_OUTOFCONTEXT | NativeMethods.WINEVENT_SKIPOWNPROCESS);
         PopupTrace(() => $"wechat-popup-hook-installed handle={_dialogShowHook} valid={_dialogShowHook != IntPtr.Zero} lastError={System.Runtime.InteropServices.Marshal.GetLastWin32Error()}");
@@ -1214,6 +1560,8 @@ public sealed class ExternalWindowHost : HwndHost
         Volatile.Write(ref _trailingTimerQueued, 0);
         _trailingLocationRechecks.Clear();
         _lastLocationEventTicks.Clear();
+        _lastChildScreenPos.Clear();
+        _centeredPopups.Clear();
         if (_dialogShowHook != IntPtr.Zero) { NativeMethods.UnhookWinEvent(_dialogShowHook); _dialogShowHook = IntPtr.Zero; }
         foreach (var owner in _hiddenDialogs.Keys.ToArray()) ReleaseOwnedLoginDialog(owner);
         if (_moveSizeHook != IntPtr.Zero) { NativeMethods.UnhookWinEvent(_moveSizeHook); _moveSizeHook = IntPtr.Zero; }
@@ -1226,15 +1574,48 @@ public sealed class ExternalWindowHost : HwndHost
         if (window == IntPtr.Zero) return;
         if (eventType == NativeMethods.EVENT_OBJECT_SHOW)
         {
-            // The handler only acts on dialogs we previously parked. Filter
-            // unrelated desktop show events before queuing UI work.
-            if (objectId != NativeMethods.OBJID_WINDOW
-                || childId != NativeMethods.CHILDID_SELF
-                || _hiddenDialogs.Count == 0
-                || !_hiddenDialogs.Values.Any(record => record.Hwnd == window)) return;
-            if (!Dispatcher.HasShutdownStarted && !Dispatcher.HasShutdownFinished)
-                _ = Dispatcher.BeginInvoke(DispatcherPriority.Send,
-                    new Action(() => SuppressBackgroundDialogShow(window)));
+            if (objectId != NativeMethods.OBJID_WINDOW || childId != NativeMethods.CHILDID_SELF)
+                return;
+            if (_hiddenDialogs.Count > 0 && _hiddenDialogs.Values.Any(record => record.Hwnd == window))
+            {
+                if (!Dispatcher.HasShutdownStarted && !Dispatcher.HasShutdownFinished)
+                    _ = Dispatcher.BeginInvoke(DispatcherPriority.Send,
+                        new Action(() => SuppressBackgroundDialogShow(window)));
+                return;
+            }
+            // Center newly shown top-level child-process dialogs (e.g. WeChat Settings,
+            // Chat Files, Image Viewer) that Qt otherwise places near (0,0) because the
+            // embedded main HWND is WS_CHILD.
+            if (_currentHandle != IntPtr.Zero && window != _currentHandle
+                && !_ownerMinimized && !_hostedWindows.ContainsKey(window)
+                && !_centeredPopups.ContainsKey(window)
+                && _hostedWindows.TryGetValue(_currentHandle, out var activeState) && activeState.IsChildHosted)
+            {
+                NativeMethods.GetWindowThreadProcessId(window, out var popupPid);
+                NativeMethods.GetWindowThreadProcessId(_currentHandle, out var currentPid);
+                if (popupPid != 0 && popupPid == currentPid
+                    && (NativeMethods.GetWindowLongPtr(window, NativeMethods.GWL_STYLE).ToInt64() & NativeMethods.WS_CHILD) == 0
+                    && !Dispatcher.HasShutdownStarted && !Dispatcher.HasShutdownFinished)
+                {
+                    _ = Dispatcher.BeginInvoke(DispatcherPriority.Loaded,
+                        new Action(() => TryCenterClientPopup(window)));
+                }
+            }
+            return;
+        }
+        if (eventType == NativeMethods.EVENT_OBJECT_HIDE)
+        {
+            if (objectId == NativeMethods.OBJID_WINDOW && childId == NativeMethods.CHILDID_SELF)
+            {
+                _centeredPopups.TryRemove(window, out _);
+                if (window == _currentHandle
+                    && _hostedWindows.TryGetValue(window, out var hiddenState) && hiddenState.IsChildHosted
+                    && !Dispatcher.HasShutdownStarted && !Dispatcher.HasShutdownFinished)
+                {
+                    _ = Dispatcher.BeginInvoke(DispatcherPriority.Send,
+                        new Action(() => HandleChildTitleBarControlAction(window)));
+                }
+            }
             return;
         }
         if (!_hostedWindows.ContainsKey(window)) return;
@@ -1247,6 +1628,13 @@ public sealed class ExternalWindowHost : HwndHost
         {
             NativeMethods.PostMessage(window, NativeMethods.WM_CANCELMODE, IntPtr.Zero, IntPtr.Zero);
             NativeMethods.PostMessage(window, NativeMethods.WM_EXITSIZEMOVE, IntPtr.Zero, IntPtr.Zero);
+            if (_hostedWindows.TryGetValue(window, out var dragState) && dragState.IsChildHosted
+                && window == _currentHandle
+                && !Dispatcher.HasShutdownStarted && !Dispatcher.HasShutdownFinished)
+            {
+                _ = Dispatcher.BeginInvoke(DispatcherPriority.Send,
+                    new Action(() => ChildRequestedDragMove?.Invoke()));
+            }
         }
 
         // EVENT_OBJECT_LOCATIONCHANGE 是全局高频事件，客户端窗口内部的控件动画、
@@ -1337,13 +1725,18 @@ public sealed class ExternalWindowHost : HwndHost
         if (IsParkedOffScreen(handle)) return true;
         // 先移动到屏幕外再显示，避免窗口在原始（屏幕内）位置短暂闪现。
         var moveStarted = Stopwatch.GetTimestamp();
-        var moved = NativeMethods.SetWindowPos(handle, IntPtr.Zero, -32000, -32000, 0, 0,
-            NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_NOZORDER);
+        var isChild = _hostedWindows.TryGetValue(handle, out var parkState) && parkState.IsChildHosted;
+        var parkFlags = NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_NOZORDER
+            | (isChild ? NativeMethods.SWP_ASYNCWINDOWPOS : 0u);
+        var moved = NativeMethods.SetWindowPos(handle, IntPtr.Zero, -32000, -32000, 0, 0, parkFlags);
         LogSlowNativeCall("park-move", moveStarted, (int)parkPid);
         var showStarted = Stopwatch.GetTimestamp();
-        NativeMethods.ShowWindow(handle, NativeMethods.SW_SHOWNOACTIVATE);
+        if (isChild)
+            NativeMethods.ShowWindowAsync(handle, NativeMethods.SW_SHOWNOACTIVATE);
+        else
+            NativeMethods.ShowWindow(handle, NativeMethods.SW_SHOWNOACTIVATE);
         LogSlowNativeCall("park-show", showStarted, (int)parkPid);
-        return moved && IsParkedOffScreen(handle);
+        return moved && (isChild || IsParkedOffScreen(handle));
     }
 
     // Only the verified compact Qt duplicate-login prompt owned by this HWND.
@@ -1545,7 +1938,87 @@ public sealed class ExternalWindowHost : HwndHost
 
     private static bool IsParkedOffScreen(IntPtr handle)
     {
-        return NativeMethods.GetWindowRect(handle, out var rect) && rect.Left <= -32000 && rect.Top <= -32000;
+        // WS_CHILD windows parked at client (-32000, -32000) report screen coordinates of
+        // (hostOrigin.X - 32000, hostOrigin.Y - 32000), which can exceed -32000 on positive
+        // monitor coordinates. Use -16000 as the off-screen threshold for both child and top-level.
+        return NativeMethods.GetWindowRect(handle, out var rect) && rect.Left <= -16000 && rect.Top <= -16000;
+    }
+
+    private bool ChildNeedsRefit(IntPtr handle, HostedWindowState state)
+    {
+        if (_hostHandle == IntPtr.Zero || !NativeMethods.GetClientRect(_hostHandle, out var hostRect)
+            || !NativeMethods.GetWindowRect(handle, out var childRect))
+            return false;
+        if (state.CenterInHost) return false;
+        var ins = MeasureChildNcInsets(handle);
+        if (ins.Left == 0 && ins.Top == 0 && ins.Right == 0 && ins.Bottom == 0)
+            ins = state.Insets;
+        var expectedW = Math.Max(1, hostRect.Width + ins.Left + ins.Right);
+        var expectedH = Math.Max(1, hostRect.Height + ins.Top + ins.Bottom);
+        return Math.Abs(childRect.Width - expectedW) > 2 || Math.Abs(childRect.Height - expectedH) > 2;
+    }
+
+    private void TryCenterClientPopup(IntPtr popup)
+    {
+        if (popup == IntPtr.Zero || !NativeMethods.IsWindow(popup) || !NativeMethods.IsWindowVisible(popup)
+            || _centeredPopups.ContainsKey(popup) || _ownerMinimized || _currentHandle == IntPtr.Zero)
+            return;
+        var ownerRoot = GetOwnerRoot();
+        if (ownerRoot == IntPtr.Zero || !NativeMethods.GetWindowRect(ownerRoot, out var ownerRect)
+            || !NativeMethods.GetWindowRect(popup, out var popupRect))
+            return;
+        // Convert to logical DIPs so high-DPI popup menus (e.g. WeChat's bottom-left
+        // 155x200 DIP menu at 200% scaling) are never mistaken for large dialogs.
+        var dpi = NativeMethods.GetDpiForWindow(popup);
+        var scale = dpi > 0 ? dpi / 96.0 : 1.0;
+        var logicalW = popupRect.Width / scale;
+        var logicalH = popupRect.Height / scale;
+        if (logicalW < 360 || logicalH < 300)
+            return;
+        if (_centeredPopups.Count > 32)
+        {
+            foreach (var stale in _centeredPopups.Keys.ToArray())
+            {
+                if (!NativeMethods.IsWindow(stale)) _centeredPopups.TryRemove(stale, out _);
+            }
+        }
+        _centeredPopups[popup] = 0;
+
+        var ownerCenterX = ownerRect.Left + ownerRect.Width / 2;
+        var ownerCenterY = ownerRect.Top + ownerRect.Height / 2;
+        var popupCenterX = popupRect.Left + popupRect.Width / 2;
+        var popupCenterY = popupRect.Top + popupRect.Height / 2;
+        var driftedTopLeft = popupRect.Left < ownerRect.Left - 20 || popupRect.Top < ownerRect.Top - 20
+            || Math.Abs(popupCenterX - ownerCenterX) > 140 || Math.Abs(popupCenterY - ownerCenterY) > 140;
+        if (!driftedTopLeft) return;
+
+        var targetX = ownerCenterX - popupRect.Width / 2;
+        var targetY = ownerCenterY - popupRect.Height / 2;
+        var monitor = NativeMethods.MonitorFromWindow(ownerRoot, NativeMethods.MONITOR_DEFAULTTONEAREST);
+        var info = new NativeMethods.MONITORINFO { cbSize = Marshal.SizeOf<NativeMethods.MONITORINFO>() };
+        if (monitor != IntPtr.Zero && NativeMethods.GetMonitorInfo(monitor, ref info))
+        {
+            var work = info.rcWork;
+            targetX = Math.Clamp(targetX, work.Left, Math.Max(work.Left, work.Right - popupRect.Width));
+            targetY = Math.Clamp(targetY, work.Top, Math.Max(work.Top, work.Bottom - popupRect.Height));
+        }
+        NativeMethods.SetWindowPos(popup, IntPtr.Zero, targetX, targetY, 0, 0,
+            NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOZORDER | NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_ASYNCWINDOWPOS);
+    }
+
+    private static HostInsets MeasureChildNcInsets(IntPtr handle)
+    {
+        if (!NativeMethods.GetWindowRect(handle, out var wr)
+            || !NativeMethods.GetClientRect(handle, out var cr))
+            return default;
+        var origin = new NativeMethods.POINT();
+        if (!NativeMethods.ClientToScreen(handle, ref origin))
+            return default;
+        return new HostInsets(
+            Math.Clamp(origin.X - wr.Left, 0, 32),
+            Math.Clamp(origin.Y - wr.Top, 0, 32),
+            Math.Clamp(wr.Right - (origin.X + cr.Right), 0, 32),
+            Math.Clamp(wr.Bottom - (origin.Y + cr.Bottom), 0, 32));
     }
 
     // 计算顶层窗口四周不可见的 DWM 缩放边框宽度（Extended Frame Bounds 与窗口矩形之差）。
@@ -1572,5 +2045,7 @@ public sealed class ExternalWindowHost : HwndHost
         HostInsets Insets,
         NativeMethods.DwmChromeState ChromeState,
         bool DisableMaximize,
-        bool CenterInHost = false);
+        bool CenterInHost = false,
+        bool IsChildHosted = false,
+        IntPtr OriginalParent = default);
 }
