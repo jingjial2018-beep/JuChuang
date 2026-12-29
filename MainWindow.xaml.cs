@@ -395,6 +395,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     {
         if (WindowState == WindowState.Maximized)
         {
+            RootChromeBorder.Padding = new Thickness(7);
             if (!_wasMaximized)
                 _sidebarCollapsedBeforeMaximize = IsSidebarCollapsed;
             _wasMaximized = true;
@@ -404,6 +405,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         }
         else if (WindowState == WindowState.Normal)
         {
+            RootChromeBorder.Padding = new Thickness(0);
             SidebarToggleButton.IsEnabled = true;
             SidebarToggleButton.Visibility = Visibility.Visible;
             if (_wasMaximized)

@@ -16,8 +16,8 @@
         MinWidth="960"
         MinHeight="752"
         WindowStartupLocation="CenterScreen"
-        WindowStyle="None"
-        ResizeMode="CanMinimize"
+        WindowStyle="SingleBorderWindow"
+        ResizeMode="CanResize"
         Background="{StaticResource WindowBackgroundBrush}"
         FontFamily="Microsoft YaHei UI"
         UseLayoutRounding="True"
@@ -29,9 +29,10 @@
         SourceInitialized="Window_SourceInitialized">
     <shell:WindowChrome.WindowChrome>
         <shell:WindowChrome CaptionHeight="0"
-                            ResizeBorderThickness="0"
+                            ResizeBorderThickness="5"
                             CornerRadius="0"
-                            GlassFrameThickness="0" />
+                            GlassFrameThickness="1"
+                            UseAeroCaptionButtons="False" />
     </shell:WindowChrome.WindowChrome>
 
     <Window.Resources>
@@ -210,7 +211,8 @@
         </Style>
     </Window.Resources>
 
-    <Border Background="{StaticResource WindowBackgroundBrush}"
+    <Border x:Name="RootChromeBorder"
+            Background="{StaticResource WindowBackgroundBrush}"
             BorderThickness="0"
             CornerRadius="0">
         <Grid ClipToBounds="True">
