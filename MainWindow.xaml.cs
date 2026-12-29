@@ -153,15 +153,24 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         if (_captionOverlay is null)
         {
             _captionOverlay = new CaptionOverlayWindow { Owner = this };
-            _captionOverlay.PinToggleRequested += ToggleTopmost;
+            _captionOverlay.PinToggleRequested += QueueToggleTopmost;
             _captionOverlay.MinimizeRequested += MinimizeManagerWindow;
             _captionOverlay.MaximizeToggleRequested += ToggleMaximize;
             _captionOverlay.CloseRequested += HideToTray;
+            _captionOverlay.DragMoveRequested += BeginWindowDragMove;
         }
         // Never set _captionOverlay.Topmost independently: owned windows automatically
         // follow Owner's Topmost Z-band, and setting Topmost on an owned window causes
         // Windows to keep the Owner stuck in HWND_TOPMOST after unpinning.
         _captionOverlay.SyncToHost(ClientArea, visible: true, isPinned: Topmost, showGlyphs: showGlyphs);
+    }
+
+    private void QueueToggleTopmost()
+    {
+        if (Dispatcher.HasShutdownStarted || Dispatcher.HasShutdownFinished) return;
+        // Run outside CaptionOverlayWindow's PreviewMouseLeftButtonDown call stack so
+        // closing the owned overlay completes cleanly before demoting Owner out of TOPMOST.
+        _ = Dispatcher.BeginInvoke(DispatcherPriority.Normal, new Action(ToggleTopmost));
     }
 
     private void ToggleTopmost()
@@ -170,9 +179,9 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         var ownerHwnd = new WindowInteropHelper(this).Handle;
         if (!nextTopmost)
         {
-            // Physically destroy the owned overlay before demoting Owner to HWND_NOTOPMOST
-            // so Windows cannot carry a stale WS_EX_TOPMOST bit from the owned window back
-            // onto MainWindow when re-showing it.
+            // Destroy the owned overlay first, demote Owner out of the HWND_TOPMOST band,
+            // and only recreate the fresh overlay on ContextIdle after Win32 finishes
+            // processing WM_DESTROY + WM_WINDOWPOSCHANGED for the old topmost group.
             CloseCaptionOverlay();
             Topmost = false;
             if (ownerHwnd != IntPtr.Zero)
@@ -180,7 +189,16 @@ public partial class MainWindow : Window, INotifyPropertyChanged
                 NativeMethods.SetWindowPos(ownerHwnd, NativeMethods.HWND_NOTOPMOST, 0, 0, 0, 0,
                     NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE);
             }
-            SyncCaptionOverlay();
+            _ = Dispatcher.BeginInvoke(DispatcherPriority.ContextIdle, new Action(() =>
+            {
+                if (_isClosing) return;
+                if (!Topmost && ownerHwnd != IntPtr.Zero)
+                {
+                    NativeMethods.SetWindowPos(ownerHwnd, NativeMethods.HWND_NOTOPMOST, 0, 0, 0, 0,
+                        NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE);
+                }
+                SyncCaptionOverlay();
+            }));
         }
         else
         {
@@ -197,7 +215,11 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     private void CloseCaptionOverlay()
     {
         if (_captionOverlay is null) return;
-        try { _captionOverlay.Close(); }
+        try
+        {
+            _captionOverlay.Owner = null;
+            _captionOverlay.Close();
+        }
         catch { /* Ignore shutdown races */ }
         _captionOverlay = null;
     }
@@ -489,8 +511,6 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         else if (WindowState == WindowState.Normal)
         {
             RootChromeBorder.Padding = new Thickness(0);
-            SidebarToggleButton.IsEnabled = true;
-            SidebarToggleButton.Visibility = Visibility.Visible;
             if (_wasMaximized)
             {
                 _wasMaximized = false;

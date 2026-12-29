@@ -9,16 +9,15 @@ namespace JuChuang.Controls;
 
 /// <summary>
 /// Near-transparent owned overlay aligned to the embedded client's top-right caption
-/// buttons (Pin/Topmost, Minimize, Maximize/Restore, Close). Uses MA_NOACTIVATE +
-/// PreviewMouseLeftButtonDown + explicit SetWindowPos(HWND_TOP) so clicks never drop
-/// across cross-process focus transitions. Shows subtle rounded hover pills (cleared
-/// immediately on click/sync to prevent sticky shading) and draws native-matching glyphs
-/// when hosting WhatsApp (which hides its own caption buttons under WS_CHILD).
+/// buttons (Pin/Topmost, Minimize, Maximize/Restore, Close). When hosting WhatsApp
+/// (which has no native draggable titlebar under WS_CHILD), expands across the full
+/// top strip of the workspace so the user can drag the window or double-click to maximize.
 /// </summary>
 internal sealed class CaptionOverlayWindow : Window
 {
     private const double ButtonWidthDip = 44;
     private const double ButtonHeightDip = 32;
+    private const double ButtonsStripWidthDip = ButtonWidthDip * 4;
     private static readonly Brush HitBrush = CreateFrozenBrush(Color.FromArgb(1, 0, 0, 0));
     private static readonly Brush TransparentPill = Brushes.Transparent;
     private static readonly Brush HoverPill = CreateFrozenBrush(Color.FromArgb(20, 0, 0, 0));
@@ -34,6 +33,7 @@ internal sealed class CaptionOverlayWindow : Window
         return brush;
     }
 
+    private readonly Grid _dragStrip;
     private readonly Border[] _pills = new Border[4];
     private readonly Path[] _glyphs = new Path[4];
     private bool _isPinned;
@@ -42,6 +42,7 @@ internal sealed class CaptionOverlayWindow : Window
     public event Action? MinimizeRequested;
     public event Action? MaximizeToggleRequested;
     public event Action? CloseRequested;
+    public event Action? DragMoveRequested;
 
     public CaptionOverlayWindow()
     {
@@ -51,23 +52,40 @@ internal sealed class CaptionOverlayWindow : Window
         ShowInTaskbar = false;
         ShowActivated = false;
         ResizeMode = ResizeMode.NoResize;
-        Width = ButtonWidthDip * 4;
+        Width = ButtonsStripWidthDip;
         Height = ButtonHeightDip;
 
-        var grid = new Grid();
-        for (var i = 0; i < 4; i++)
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(ButtonWidthDip) });
+        var root = new Grid();
+        root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(ButtonsStripWidthDip) });
 
-        // Pin (thumbtack), Minimize, Maximize, Close
-        grid.Children.Add(CreateZone(0, "M 4,2 H 10 L 9,6 L 11,8 H 7.5 V 12.5 L 7,13 L 6.5,12.5 V 8 H 3 L 5,6 Z",
+        _dragStrip = new Grid { Background = HitBrush, Cursor = System.Windows.Input.Cursors.Arrow };
+        Grid.SetColumn(_dragStrip, 0);
+        _dragStrip.PreviewMouseLeftButtonDown += (_, e) =>
+        {
+            e.Handled = true;
+            if (e.ClickCount == 2)
+                MaximizeToggleRequested?.Invoke();
+            else
+                DragMoveRequested?.Invoke();
+        };
+        root.Children.Add(_dragStrip);
+
+        var buttonsGrid = new Grid();
+        Grid.SetColumn(buttonsGrid, 1);
+        for (var i = 0; i < 4; i++)
+            buttonsGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(ButtonWidthDip) });
+
+        buttonsGrid.Children.Add(CreateZone(0, "M 4,2 H 10 L 9,6 L 11,8 H 7.5 V 12.5 L 7,13 L 6.5,12.5 V 8 H 3 L 5,6 Z",
             HoverPill, () => PinToggleRequested?.Invoke()));
-        grid.Children.Add(CreateZone(1, "M 1,6 H 11",
+        buttonsGrid.Children.Add(CreateZone(1, "M 1,6 H 11",
             HoverPill, () => MinimizeRequested?.Invoke()));
-        grid.Children.Add(CreateZone(2, "M 2,1.5 H 10 Q 11,1.5 11,2.5 V 9.5 Q 11,10.5 10,10.5 H 2 Q 1,10.5 1,9.5 V 2.5 Q 1,1.5 2,1.5 Z",
+        buttonsGrid.Children.Add(CreateZone(2, "M 2,1.5 H 10 Q 11,1.5 11,2.5 V 9.5 Q 11,10.5 10,10.5 H 2 Q 1,10.5 1,9.5 V 2.5 Q 1,1.5 2,1.5 Z",
             HoverPill, () => MaximizeToggleRequested?.Invoke()));
-        grid.Children.Add(CreateZone(3, "M 2,2 L 10,10 M 10,2 L 2,10",
+        buttonsGrid.Children.Add(CreateZone(3, "M 2,2 L 10,10 M 10,2 L 2,10",
             CloseHoverPill, () => CloseRequested?.Invoke()));
-        Content = grid;
+        root.Children.Add(buttonsGrid);
+        Content = root;
 
         SourceInitialized += (_, _) =>
         {
@@ -149,6 +167,7 @@ internal sealed class CaptionOverlayWindow : Window
     public void UpdateVisualState(bool isPinned, bool showGlyphs)
     {
         _isPinned = isPinned;
+        _dragStrip.Visibility = showGlyphs ? Visibility.Visible : Visibility.Collapsed;
         for (var i = 0; i < _glyphs.Length; i++)
         {
             _glyphs[i].Visibility = showGlyphs ? Visibility.Visible : Visibility.Collapsed;
@@ -159,7 +178,7 @@ internal sealed class CaptionOverlayWindow : Window
 
     public void SyncToHost(FrameworkElement clientArea, bool visible, bool isPinned, bool showGlyphs)
     {
-        if (!visible || !clientArea.IsVisible || clientArea.ActualWidth < Width || clientArea.ActualHeight < Height)
+        if (!visible || !clientArea.IsVisible || clientArea.ActualWidth < ButtonsStripWidthDip || clientArea.ActualHeight < Height)
         {
             if (IsVisible) Hide();
             return;
@@ -167,20 +186,25 @@ internal sealed class CaptionOverlayWindow : Window
         try
         {
             UpdateVisualState(isPinned, showGlyphs);
+            var targetWidthDip = showGlyphs
+                ? Math.Max(ButtonsStripWidthDip, clientArea.ActualWidth)
+                : ButtonsStripWidthDip;
+            Width = targetWidthDip;
+
             var source = PresentationSource.FromVisual(clientArea);
             if (source?.CompositionTarget is null) return;
             var toDevice = source.CompositionTarget.TransformToDevice;
             var fromDevice = source.CompositionTarget.TransformFromDevice;
             var topRightPx = clientArea.PointToScreen(new Point(clientArea.ActualWidth, 0));
             var topRightDip = fromDevice.Transform(topRightPx);
-            Left = topRightDip.X - Width;
+            Left = topRightDip.X - targetWidthDip;
             Top = topRightDip.Y;
             if (!IsVisible) Show();
 
             var overlayHwnd = new WindowInteropHelper(this).Handle;
             if (overlayHwnd != IntPtr.Zero)
             {
-                var wPx = Math.Max(1, (int)Math.Round(Width * toDevice.M11));
+                var wPx = Math.Max(1, (int)Math.Round(targetWidthDip * toDevice.M11));
                 var hPx = Math.Max(1, (int)Math.Round(Height * toDevice.M22));
                 var xPx = (int)Math.Round(topRightPx.X) - wPx;
                 var yPx = (int)Math.Round(topRightPx.Y);

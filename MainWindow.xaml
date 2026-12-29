@@ -247,8 +247,8 @@
                                 <Run Text="账号与窗口" /><Run Text=" · " /><Run Text="{Binding Entries.Count, Mode=OneWay}" />
                             </TextBlock>
                             <StackPanel x:Name="SidebarHeaderActions" Orientation="Horizontal"
-                                        HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,10,0">
-                                <Button x:Name="MainMenuButton" Width="32" Height="32" Margin="0,0,4,0"
+                                        HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,12,0">
+                                <Button x:Name="MainMenuButton" Width="32" Height="32" Margin="0"
                                         Focusable="False" FocusVisualStyle="{x:Null}" Cursor="Hand"
                                         ToolTip="菜单" Click="OpenMainMenu_Click">
                                     <Button.Template>
@@ -351,6 +351,7 @@
                                     </Button.ContextMenu>
                                 </Button>
                                 <Button x:Name="SidebarToggleButton" Width="32" Height="32"
+                                        Visibility="Collapsed"
                                         Background="#E4E7EB"
                                         BorderThickness="0" Focusable="False" FocusVisualStyle="{x:Null}" Cursor="Hand" Click="SidebarToggle_Click">
                                     <Button.Template>
