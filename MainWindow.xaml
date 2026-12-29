@@ -31,7 +31,7 @@
         <shell:WindowChrome CaptionHeight="0"
                             ResizeBorderThickness="5"
                             CornerRadius="0"
-                            GlassFrameThickness="1"
+                            GlassFrameThickness="-1"
                             UseAeroCaptionButtons="False" />
     </shell:WindowChrome.WindowChrome>
 
