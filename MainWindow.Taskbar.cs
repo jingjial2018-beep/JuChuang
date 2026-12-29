@@ -32,6 +32,14 @@ public partial class MainWindow
 
     private void InitializeTaskbarAnchor()
     {
+        // Under true SetParent + WS_CHILD single-window hosting, MainWindow itself is the
+        // sole top-level window. Skipping the legacy transparent 1x1/blank taskbar anchor
+        // restores real Windows DWM live taskbar thumbnail previews and native Win11
+        // minimize/maximize/restore transition animations.
+        ShowInTaskbar = true;
+        TaskbarItemInfo ??= new TaskbarItemInfo();
+        return;
+
         if (_taskbarAnchor is not null || _isClosing) return;
 
         var anchor = new Window
