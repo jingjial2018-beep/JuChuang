@@ -113,6 +113,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         Activated += (_, _) =>
         {
             WindowHost?.NotifyOwnerActivationChanged(true);
+            SyncCaptionOverlay();
             RefreshViewedBadgeEntry();
             TriggerForegroundBadgeCalibration();
         };
@@ -135,12 +136,15 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     }
 
     private CaptionOverlayWindow? _captionOverlay;
+    private bool _isSoftMaximized;
+    private Rect _softRestoreBounds;
 
     private void SyncCaptionOverlay()
     {
         var shouldShow = IsLoaded && IsVisible && !_isClosing && !IsJNestProtected
             && WindowState != WindowState.Minimized
             && WindowHost.Visibility == Visibility.Visible
+            && EmptyState.Visibility != Visibility.Visible
             && GetTopmostHostedModal() is null;
         if (!shouldShow)
         {
@@ -521,7 +525,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
     private void UpdateMaximizeGlyph()
     {
-        MaximizeGlyph.Data = WindowState == WindowState.Maximized
+        MaximizeGlyph.Data = (WindowState == WindowState.Maximized || _isSoftMaximized)
             ? RestoreGlyphGeometry
             : MaximizeGlyphGeometry;
     }
@@ -1847,6 +1851,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         PopOutButton.ToolTip = "将当前客户端恢复为桌面独立窗口";
         EmptyState.Visibility = Visibility.Collapsed;
         WindowHost.Visibility = Visibility.Visible;
+        SyncCaptionOverlay();
         // A single strict HWND verification may fail while the native window
         // is still settling into the host. Do not report a disconnection here:
         // confirm through the existing two delayed refresh attempts instead.
@@ -2222,6 +2227,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         EmptyStateTitle.Text = title;
         EmptyStateDescription.Text = description;
         EmptyState.Visibility = Visibility.Visible;
+        SyncCaptionOverlay();
     }
 
     private void QueueHostedWindowRefresh(ClientWindowEntry entry, bool showVerified = false)
@@ -3074,7 +3080,67 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     private void Close_Click(object sender, RoutedEventArgs e) => Close();
 
     private void ToggleMaximize()
-        => WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
+    {
+        if (WindowState == WindowState.Maximized)
+        {
+            WindowState = WindowState.Normal;
+            _isSoftMaximized = false;
+            UpdateMaximizeGlyph();
+            return;
+        }
+
+        if (_isSoftMaximized)
+        {
+            _isSoftMaximized = false;
+            SidebarToggleButton.IsEnabled = true;
+            SidebarToggleButton.Visibility = Visibility.Visible;
+            if (_softRestoreBounds.Width >= MinWidth && _softRestoreBounds.Height >= MinHeight)
+            {
+                Left = _softRestoreBounds.Left;
+                Top = _softRestoreBounds.Top;
+                Width = _softRestoreBounds.Width;
+                Height = _softRestoreBounds.Height;
+            }
+            SetSidebarCollapsed(_sidebarCollapsedBeforeMaximize);
+            UpdateMaximizeGlyph();
+            QueueOverlayBoundsUpdate();
+            return;
+        }
+
+        var hwnd = new WindowInteropHelper(this).Handle;
+        var source = PresentationSource.FromVisual(this);
+        if (hwnd == IntPtr.Zero || source?.CompositionTarget is null)
+        {
+            WindowState = WindowState.Maximized;
+            return;
+        }
+
+        var monitor = NativeMethods.MonitorFromWindow(hwnd, NativeMethods.MONITOR_DEFAULTTONEAREST);
+        var info = new NativeMethods.MONITORINFO { cbSize = Marshal.SizeOf<NativeMethods.MONITORINFO>() };
+        if (monitor == IntPtr.Zero || !NativeMethods.GetMonitorInfo(monitor, ref info))
+        {
+            WindowState = WindowState.Maximized;
+            return;
+        }
+
+        _softRestoreBounds = new Rect(Left, Top, Width, Height);
+        _sidebarCollapsedBeforeMaximize = IsSidebarCollapsed;
+        _isSoftMaximized = true;
+        SetSidebarCollapsed(false);
+        SidebarToggleButton.IsEnabled = false;
+        SidebarToggleButton.Visibility = Visibility.Collapsed;
+
+        var fromDevice = source.CompositionTarget.TransformFromDevice;
+        var workTopLeft = fromDevice.Transform(new Point(info.rcWork.Left, info.rcWork.Top));
+        var workBottomRight = fromDevice.Transform(new Point(info.rcWork.Right, info.rcWork.Bottom));
+        const double marginDip = 6.0;
+        Left = workTopLeft.X + marginDip;
+        Top = workTopLeft.Y + marginDip;
+        Width = Math.Max(MinWidth, workBottomRight.X - workTopLeft.X - marginDip * 2);
+        Height = Math.Max(MinHeight, workBottomRight.Y - workTopLeft.Y - marginDip * 2);
+        UpdateMaximizeGlyph();
+        QueueOverlayBoundsUpdate();
+    }
 
     private void OnPropertyChanged([CallerMemberName] string? propertyName = null)
         => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(propertyName));

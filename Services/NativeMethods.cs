@@ -18,6 +18,8 @@ internal static class NativeMethods
 
     internal const uint WM_SETICON = 0x0080;
     internal const uint WM_ERASEBKGND = 0x0014;
+    internal const uint WM_MOUSEACTIVATE = 0x0021;
+    internal const int MA_NOACTIVATE = 3;
     internal const uint WM_NCHITTEST = 0x0084;
     internal const int HTCLIENT = 1;
     internal const uint WM_NCLBUTTONDOWN = 0x00A1;
