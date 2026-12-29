@@ -32,10 +32,6 @@ public sealed class ExternalWindowHost : HwndHost
     private readonly DispatcherTimer _windowLockTimer;
     private readonly NativeMethods.WinEventDelegate _winEventCallback;
     private IntPtr _hostHandle;
-    private IntPtr _captionOverlayHandle;
-    private IntPtr _captionOverlayPrevWndProc;
-    private NativeMethods.WndProcDelegate? _captionOverlayWndProc;
-    private int _captionPressedZone = -1;
     private IntPtr _currentHandle;
     private IntPtr _moveSizeHook;
     private IntPtr _locationHook;
@@ -93,7 +89,7 @@ public sealed class ExternalWindowHost : HwndHost
                     || !IsManagerContextForeground)
                     return;
                 NotifyChildActive(handle, active: true);
-                SyncChildScreenPosition(handle);
+                SyncChildScreenPosition(handle, force: true);
             }, DispatcherPriority.Background);
         }
         catch
@@ -151,18 +147,22 @@ public sealed class ExternalWindowHost : HwndHost
         if (active) SyncChildScreenPosition(_currentHandle);
     }
 
-    private void SyncChildScreenPosition(IntPtr handle)
+    private void SyncChildScreenPosition(IntPtr handle, bool force = false)
     {
         if (handle == IntPtr.Zero || handle != _currentHandle
+            || _hostHandle == IntPtr.Zero
             || !_hostedWindows.TryGetValue(handle, out var state) || !state.IsChildHosted
             || _ownerMinimized || _modalDialogSuppressionCount != 0
             || !NativeMethods.IsWindow(handle) || IsClientHung(handle, "sync-wm-move")
             || IsParkedOffScreen(handle))
             return;
+        // Read the synchronous host container's screen origin instead of the async-moved
+        // child HWND so WeChat Qt's cached screen geometry (used to center image viewers,
+        // context menus, and emoji popups) never lags behind SWP_ASYNCWINDOWPOS.
         var origin = new NativeMethods.POINT();
-        if (!NativeMethods.ClientToScreen(handle, ref origin)) return;
+        if (!NativeMethods.ClientToScreen(_hostHandle, ref origin)) return;
         var pos = (origin.X, origin.Y);
-        if (_lastChildScreenPos.TryGetValue(handle, out var prev) && prev == pos) return;
+        if (!force && _lastChildScreenPos.TryGetValue(handle, out var prev) && prev == pos) return;
         _lastChildScreenPos[handle] = pos;
         NativeMethods.PostMessage(handle, NativeMethods.WM_MOVE, IntPtr.Zero,
             ChildEmbedPolicy.PackScreenPoint(pos.X, pos.Y));
@@ -525,7 +525,7 @@ public sealed class ExternalWindowHost : HwndHost
                 ResizeCurrentWindow();
                 NativeMethods.ShowWindowAsync(handle, NativeMethods.SW_SHOW);
                 NotifyChildActive(handle, active: true);
-                SyncChildScreenPosition(handle);
+                SyncChildScreenPosition(handle, force: true);
                 ScheduleChildActiveReinforcement(handle);
                 RestoreOwnedLoginDialog(handle);
             }
@@ -579,7 +579,7 @@ public sealed class ExternalWindowHost : HwndHost
                     NativeMethods.ShowWindowAsync(handle, NativeMethods.SW_SHOW);
                 }
                 NotifyChildActive(handle, active: true);
-                SyncChildScreenPosition(handle);
+                SyncChildScreenPosition(handle, force: true);
             }
             return NativeMethods.IsWindow(handle) && NativeMethods.GetParent(handle) == _hostHandle;
         }
@@ -699,7 +699,6 @@ public sealed class ExternalWindowHost : HwndHost
 
     public void HideAll()
     {
-        UpdateCaptionOverlay(default, visible: false);
         RestoreSolidShell();
         ParkHostedWindows();
         _currentHandle = IntPtr.Zero;
@@ -926,114 +925,14 @@ public sealed class ExternalWindowHost : HwndHost
             0, 0, 1, 1, hwndParent.Handle, IntPtr.Zero,
             NativeMethods.GetModuleHandle(null), IntPtr.Zero);
         if (_hostHandle == IntPtr.Zero) throw new InvalidOperationException("无法创建本地窗口容器。");
-        CreateCaptionOverlay();
         StartWindowLockMonitoring();
         return new HandleRef(this, _hostHandle);
-    }
-
-    private void CreateCaptionOverlay()
-    {
-        if (_hostHandle == IntPtr.Zero) return;
-        var exStyle = unchecked((int)(NativeMethods.WS_EX_LAYERED | NativeMethods.WS_EX_NOACTIVATE));
-        var style = unchecked((int)(NativeMethods.WS_CHILD | NativeMethods.WS_CLIPSIBLINGS | NativeMethods.SS_NOTIFY));
-        var overlay = NativeMethods.CreateWindowEx(
-            exStyle, "static", string.Empty, style,
-            0, 0, 1, 1, _hostHandle, IntPtr.Zero,
-            NativeMethods.GetModuleHandle(null), IntPtr.Zero);
-        if (overlay == IntPtr.Zero) return;
-        if (!NativeMethods.SetLayeredWindowAttributes(overlay, 0, 1, NativeMethods.LWA_ALPHA))
-        {
-            NativeMethods.DestroyWindow(overlay);
-            return;
-        }
-        _captionOverlayWndProc = CaptionOverlayWndProc;
-        var procPtr = Marshal.GetFunctionPointerForDelegate(_captionOverlayWndProc);
-        _captionOverlayPrevWndProc = NativeMethods.SetWindowLongPtr(overlay, NativeMethods.GWLP_WNDPROC, procPtr);
-        _captionOverlayHandle = overlay;
-    }
-
-    private IntPtr CaptionOverlayWndProc(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam)
-    {
-        switch (msg)
-        {
-            case NativeMethods.WM_ERASEBKGND:
-                return new IntPtr(1);
-            case NativeMethods.WM_NCHITTEST:
-                return new IntPtr(NativeMethods.HTCLIENT);
-            case NativeMethods.WM_LBUTTONDOWN:
-                _captionPressedZone = HitTestCaptionZone(hwnd, lParam);
-                return IntPtr.Zero;
-            case NativeMethods.WM_LBUTTONUP:
-                var releasedZone = HitTestCaptionZone(hwnd, lParam);
-                var pressedZone = _captionPressedZone;
-                _captionPressedZone = -1;
-                if (releasedZone >= 0 && releasedZone == pressedZone
-                    && !Dispatcher.HasShutdownStarted && !Dispatcher.HasShutdownFinished)
-                {
-                    _ = Dispatcher.BeginInvoke(DispatcherPriority.Send, new Action(() =>
-                    {
-                        switch (releasedZone)
-                        {
-                            case 0: ChildRequestedMinimize?.Invoke(); break;
-                            case 1: ChildRequestedMaximizeToggle?.Invoke(); break;
-                            case 2: ChildRequestedClose?.Invoke(); break;
-                        }
-                    }));
-                }
-                return IntPtr.Zero;
-        }
-        return _captionOverlayPrevWndProc != IntPtr.Zero
-            ? NativeMethods.CallWindowProc(_captionOverlayPrevWndProc, hwnd, msg, wParam, lParam)
-            : IntPtr.Zero;
-    }
-
-    private static int HitTestCaptionZone(IntPtr overlayHwnd, IntPtr lParam)
-    {
-        if (!NativeMethods.GetClientRect(overlayHwnd, out var rect) || rect.Width <= 0 || rect.Height <= 0)
-            return -1;
-        var x = unchecked((short)(lParam.ToInt64() & 0xFFFF));
-        var y = unchecked((short)((lParam.ToInt64() >> 16) & 0xFFFF));
-        if (x < 0 || x >= rect.Width || y < 0 || y >= rect.Height)
-            return -1;
-        var zone = (x * 3) / rect.Width;
-        return Math.Clamp(zone, 0, 2);
-    }
-
-    private void UpdateCaptionOverlay(NativeMethods.RECT hostRect, bool visible)
-    {
-        if (_captionOverlayHandle == IntPtr.Zero || !NativeMethods.IsWindow(_captionOverlayHandle)) return;
-        if (!visible || hostRect.Width <= 0 || hostRect.Height <= 0)
-        {
-            NativeMethods.ShowWindow(_captionOverlayHandle, NativeMethods.SW_HIDE);
-            return;
-        }
-        var dpi = NativeMethods.GetDpiForWindow(_hostHandle);
-        var scale = dpi > 0 ? dpi / 96.0 : 1.0;
-        var btnW = Math.Max(32, (int)Math.Round(44.0 * scale));
-        var btnH = Math.Max(28, (int)Math.Round(40.0 * scale));
-        var overlayW = btnW * 3;
-        var x = Math.Max(0, hostRect.Width - overlayW);
-        NativeMethods.SetWindowPos(
-            _captionOverlayHandle,
-            NativeMethods.HWND_TOP,
-            x,
-            0,
-            Math.Min(overlayW, hostRect.Width),
-            Math.Min(btnH, hostRect.Height),
-            NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_SHOWWINDOW);
     }
 
     protected override void DestroyWindowCore(HandleRef hwnd)
     {
         StopWindowLockMonitoring();
         DetachAll();
-        if (_captionOverlayHandle != IntPtr.Zero)
-        {
-            NativeMethods.DestroyWindow(_captionOverlayHandle);
-            _captionOverlayHandle = IntPtr.Zero;
-            _captionOverlayPrevWndProc = IntPtr.Zero;
-            _captionOverlayWndProc = null;
-        }
         if (hwnd.Handle != IntPtr.Zero) NativeMethods.DestroyWindow(hwnd.Handle);
         _hostHandle = IntPtr.Zero;
     }
@@ -1065,7 +964,6 @@ public sealed class ExternalWindowHost : HwndHost
             }
             if (state.CenterInHost)
             {
-                UpdateCaptionOverlay(hostRect, visible: false);
                 var childW = Math.Max(1, Math.Min(state.Rect.Width, hostRect.Width));
                 var childH = Math.Max(1, Math.Min(state.Rect.Height, hostRect.Height));
                 var childX = Math.Max(0, (hostRect.Width - childW) / 2);
@@ -1101,7 +999,6 @@ public sealed class ExternalWindowHost : HwndHost
                     childW,
                     childH,
                     NativeMethods.SWP_NOZORDER | NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_ASYNCWINDOWPOS);
-                UpdateCaptionOverlay(hostRect, visible: true);
             }
             SyncChildScreenPosition(_currentHandle);
             return;

@@ -120,13 +120,48 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             WindowHost?.NotifyOwnerActivationChanged(false);
             RefreshViewedBadgeEntry();
         };
-        IsVisibleChanged += (_, _) => RefreshViewedBadgeEntry();
+        IsVisibleChanged += (_, _) =>
+        {
+            RefreshViewedBadgeEntry();
+            SyncCaptionOverlay();
+        };
         LocationChanged += (_, _) => QueueOverlayBoundsUpdate();
         SizeChanged += (_, _) => QueueOverlayBoundsUpdate();
         WindowHost.ChildRequestedMinimize += MinimizeManagerWindow;
         WindowHost.ChildRequestedMaximizeToggle += ToggleMaximize;
         WindowHost.ChildRequestedClose += HideToTray;
         WindowHost.ChildRequestedDragMove += BeginWindowDragMove;
+    }
+
+    private CaptionOverlayWindow? _captionOverlay;
+
+    private void SyncCaptionOverlay()
+    {
+        var shouldShow = IsLoaded && IsVisible && !_isClosing && !IsJNestProtected
+            && WindowState != WindowState.Minimized
+            && WindowHost.Visibility == Visibility.Visible
+            && GetTopmostHostedModal() is null;
+        if (!shouldShow)
+        {
+            _captionOverlay?.SyncToHost(ClientArea, visible: false);
+            return;
+        }
+        if (_captionOverlay is null)
+        {
+            _captionOverlay = new CaptionOverlayWindow { Owner = this };
+            _captionOverlay.MinimizeRequested += MinimizeManagerWindow;
+            _captionOverlay.MaximizeToggleRequested += ToggleMaximize;
+            _captionOverlay.CloseRequested += HideToTray;
+        }
+        _captionOverlay.SyncToHost(ClientArea, visible: true);
+    }
+
+    private void CloseCaptionOverlay()
+    {
+        if (_captionOverlay is null) return;
+        try { _captionOverlay.Close(); }
+        catch { /* Ignore shutdown races */ }
+        _captionOverlay = null;
     }
 
     private void BeginWindowDragMove()
@@ -308,11 +343,13 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             {
                 NativeMethods.SetWindowLongPtr(shellHandle, NativeMethods.GWLP_HWNDPARENT, IntPtr.Zero);
             }
+            CloseCaptionOverlay();
             CloseTaskbarAnchor();
             DiagnosticLogService.WriteActivityEvent("shutdown-cleanup-completed");
         }
         catch (Exception exception)
         {
+            CloseCaptionOverlay();
             CloseTaskbarAnchor();
             DiagnosticLogService.WriteErrorEvent("shutdown-detach", exception);
             throw;
@@ -332,6 +369,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             _overlayBoundsUpdatePending = false;
             SyncTaskbarAnchorBounds();
             WindowHost.UpdateOverlayBounds();
+            SyncCaptionOverlay();
         }));
     }
 
@@ -449,6 +487,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         // 系统托盘图标仍然保留，作为额外入口，而不是“最小化到托盘”的替代任务栏行为。
         if (isMinimized)
         {
+            SyncCaptionOverlay();
             return;
         }
 
@@ -456,6 +495,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         {
             if (_isClosing || IsJNestProtected) return;
             WindowHost.UpdateOverlayBounds();
+            SyncCaptionOverlay();
             if (_windowsUnlockRecoveryPending) QueueWindowsSessionUnlockRecovery();
             if (GetTopmostHostedModal() is not null)
             {
@@ -3018,6 +3058,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     private void HideToTray()
     {
         if (_isClosing || _allExitInProgress || _clientExitInProgress) return;
+        _captionOverlay?.SyncToHost(ClientArea, visible: false);
         WindowHost.HandleOwnerWindowStateChanged(true);
         _clockTimer.Stop();
         if (_taskbarAnchor is not null)
