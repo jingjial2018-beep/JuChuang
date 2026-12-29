@@ -11,10 +11,10 @@
         Title="JNest"
         Icon="Assets/taskbar.ico"
         ShowInTaskbar="True"
-        Width="1115"
-        Height="752"
-        MinWidth="960"
-        MinHeight="752"
+        Width="1200"
+        Height="700"
+        MinWidth="920"
+        MinHeight="600"
         WindowStartupLocation="CenterScreen"
         WindowStyle="SingleBorderWindow"
         ResizeMode="CanResize"
@@ -218,7 +218,7 @@
         <Grid ClipToBounds="True">
             <Grid x:Name="WorkspaceContentGrid">
                 <Grid.ColumnDefinitions>
-                    <ColumnDefinition x:Name="SidebarColumn" Width="230" />
+                    <ColumnDefinition x:Name="SidebarColumn" Width="220" />
                     <!-- Keep the original Grid.Column indices without a visible or interactive divider. -->
                     <ColumnDefinition Width="0" />
                     <ColumnDefinition Width="*" />
@@ -271,7 +271,7 @@
                                     <Button.ContextMenu>
                                         <ContextMenu x:Name="MainMenuPopup" Placement="Bottom"
                                                      Background="#F8F9FB" BorderBrush="#D9DEE5"
-                                                     BorderThickness="1" Padding="8" Width="240"
+                                                     BorderThickness="1" Padding="8" Width="210"
                                                      HasDropShadow="True">
                                             <ContextMenu.Template>
                                                 <ControlTemplate TargetType="ContextMenu">
@@ -504,27 +504,30 @@
                             </ListBox.ItemTemplate>
                         </ListBox>
                         <Border x:Name="SidebarWeChatVersionFooter" Grid.Row="2" BorderThickness="0"
-                                Padding="18,10,14,12">
-                            <StackPanel>
-                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,0,4">
-                                    <Ellipse Width="7" Height="7" Fill="#12B76A" VerticalAlignment="Center" />
-                                    <TextBlock x:Name="WindowCountText" Text="已接入 0 个窗口" Margin="7,0,0,0"
-                                               FontSize="12" Foreground="{StaticResource SecondaryTextBrush}"
-                                               TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                                Padding="14,6,14,14">
+                            <Border Background="#EAEFF5" CornerRadius="10" Padding="12,9">
+                                <StackPanel>
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <Ellipse Width="6" Height="6" Fill="#12B76A" VerticalAlignment="Center" />
+                                        <TextBlock x:Name="WindowCountText" Text="已接入 0 个窗口" Margin="7,0,0,0"
+                                                   FontSize="12" FontWeight="Medium" Foreground="#344054"
+                                                   TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                    <TextBlock x:Name="SidebarWeChatVersionText" Text="本机微信版本：未检测到"
+                                               Margin="13,4,0,0" FontSize="11.5" Foreground="#8A94A6"
+                                               TextTrimming="CharacterEllipsis" />
+                                    <TextBlock x:Name="StatusMessageText" Margin="13,4,0,0" FontSize="11.5"
+                                               Foreground="#667085" TextTrimming="CharacterEllipsis"
+                                               Visibility="Collapsed" />
+                                    <!-- Retained collapsed elements for status/probe compatibility -->
+                                    <TextBlock x:Name="CurrentTitleText" Text="等待客户端" Visibility="Collapsed" />
+                                    <Ellipse x:Name="CurrentStatusDot" Width="7" Height="7" Visibility="Collapsed" />
+                                    <TextBlock x:Name="CurrentStatusText" Text="尚未接入" FontSize="13" Visibility="Collapsed" />
+                                    <TextBlock x:Name="LocalDateText" FontSize="13" FontWeight="Normal"
+                                               Foreground="{StaticResource SecondaryTextBrush}"
+                                               FontFamily="Microsoft YaHei UI" Visibility="Collapsed" />
                                 </StackPanel>
-                                <TextBlock x:Name="SidebarWeChatVersionText" Text="本机微信版本：未检测到"
-                                           FontSize="12" Foreground="{StaticResource SecondaryTextBrush}"
-                                           TextTrimming="CharacterEllipsis" />
-                                <TextBlock x:Name="StatusMessageText" Margin="0,4,0,0" FontSize="12"
-                                           Foreground="#667085" TextTrimming="CharacterEllipsis" />
-                                <!-- Retained collapsed elements for status/probe compatibility -->
-                                <TextBlock x:Name="CurrentTitleText" Text="等待客户端" Visibility="Collapsed" />
-                                <Ellipse x:Name="CurrentStatusDot" Width="7" Height="7" Visibility="Collapsed" />
-                                <TextBlock x:Name="CurrentStatusText" Text="尚未接入" FontSize="13" Visibility="Collapsed" />
-                                <TextBlock x:Name="LocalDateText" FontSize="13" FontWeight="Normal"
-                                           Foreground="{StaticResource SecondaryTextBrush}"
-                                           FontFamily="Microsoft YaHei UI" Visibility="Collapsed" />
-                            </StackPanel>
+                            </Border>
                         </Border>
                     </Grid>
                 </Border>

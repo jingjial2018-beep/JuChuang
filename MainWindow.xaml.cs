@@ -173,6 +173,9 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         // Never alter account names, version numbers or embedded periods.
         message = message.TrimEnd().TrimEnd('。');
         StatusMessageText.Text = message;
+        StatusMessageText.Visibility = string.IsNullOrWhiteSpace(message)
+            ? Visibility.Collapsed
+            : Visibility.Visible;
         _pendingStatusText = message;
         _pendingMessageEntry = messageEntry;
         _statusResetTimer.Interval = duration ?? TimeSpan.FromSeconds(3);
@@ -185,7 +188,10 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             return;
         _statusResetTimer.Stop();
         if (_pendingStatusText is not null && StatusMessageText.Text == _pendingStatusText)
+        {
             StatusMessageText.Text = string.Empty;
+            StatusMessageText.Visibility = Visibility.Collapsed;
+        }
         _pendingStatusText = null;
         _pendingMessageEntry = null;
     }
@@ -351,7 +357,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         if (WindowState != WindowState.Normal) return;
         if (collapsing)
         {
-            var targetWidth = Math.Round((Height - 108) * 1.50) + 64;
+            var targetWidth = Math.Round(Height * 1.50) + 64;
             var newWidth = Math.Min(Width, Math.Max(MinWidth, targetWidth));
             if (newWidth >= Width) { _collapsedAppliedWidth = 0; return; }
             _collapseRestoreWidth = Width;
@@ -382,7 +388,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         if (IsSidebarCollapsed == collapsed) return;
         IsSidebarCollapsed = collapsed;
         SidebarWeChatVersionFooter.Visibility = collapsed ? Visibility.Collapsed : Visibility.Visible;
-        SidebarColumn.Width = new GridLength(collapsed ? 64 : 230);
+        SidebarColumn.Width = new GridLength(collapsed ? 64 : 220);
         BrandHeaderPanel.Visibility = collapsed ? Visibility.Collapsed : Visibility.Visible;
         MainMenuButton.Visibility = collapsed ? Visibility.Collapsed : Visibility.Visible;
         SidebarHeading.Visibility = Visibility.Collapsed;
@@ -2121,11 +2127,18 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
     private void OpenMainMenu_Click(object sender, RoutedEventArgs e)
     {
-        MainMenuPopup.PlacementTarget = MainMenuButton;
-        MainMenuPopup.Placement = PlacementMode.Bottom;
-        MainMenuPopup.CustomPopupPlacementCallback = null;
+        // Anchor inside the left sidebar (12 DIP from the left window edge) so the
+        // menu opens cleanly downward inside the JNest frame and never overflows left.
+        MainMenuPopup.PlacementTarget = BrandHeaderPanel;
+        MainMenuPopup.Placement = PlacementMode.Custom;
+        MainMenuPopup.CustomPopupPlacementCallback = (popupSize, targetSize, offset) =>
+        [
+            new CustomPopupPlacement(
+                new Point(-6, targetSize.Height + 12),
+                PopupPrimaryAxis.Horizontal)
+        ];
         MainMenuPopup.HorizontalOffset = 0;
-        MainMenuPopup.VerticalOffset = 4;
+        MainMenuPopup.VerticalOffset = 0;
         MainMenuPopup.IsOpen = true;
     }
 

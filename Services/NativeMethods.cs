@@ -6,6 +6,7 @@ namespace JuChuang.Services;
 internal static class NativeMethods
 {
     internal delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+    internal delegate IntPtr WndProcDelegate(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
     internal delegate void WinEventDelegate(
         IntPtr hook,
         uint eventType,
@@ -16,14 +17,29 @@ internal static class NativeMethods
         uint eventTime);
 
     internal const uint WM_SETICON = 0x0080;
+    internal const uint WM_ERASEBKGND = 0x0014;
+    internal const uint WM_NCHITTEST = 0x0084;
+    internal const int HTCLIENT = 1;
     internal const uint WM_NCLBUTTONDOWN = 0x00A1;
     internal const int HTCAPTION = 2;
+    internal const uint WM_LBUTTONDOWN = 0x0201;
+    internal const uint WM_LBUTTONUP = 0x0202;
     internal const uint EVENT_OBJECT_HIDE = 0x8003;
+    internal const long SS_NOTIFY = 0x00000100L;
+    internal const long WS_EX_LAYERED = 0x00080000L;
+    internal const long WS_EX_NOACTIVATE = 0x08000000L;
+    internal const uint LWA_ALPHA = 0x00000002;
     internal const int ICON_SMALL = 0;
     internal const int ICON_BIG = 1;
 
     [DllImport("user32.dll")]
     internal static extern bool ReleaseCapture();
+
+    [DllImport("user32.dll", SetLastError = true)]
+    internal static extern bool SetLayeredWindowAttributes(IntPtr hwnd, uint crKey, byte bAlpha, uint dwFlags);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    internal static extern IntPtr CallWindowProc(IntPtr lpPrevWndFunc, IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     internal static extern IntPtr SendMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
