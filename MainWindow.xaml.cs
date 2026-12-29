@@ -10,6 +10,7 @@ using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Media3D;
 using System.Windows.Threading;
+using JuChuang.Controls;
 using JuChuang.Models;
 using JuChuang.Services;
 using Microsoft.Win32;
