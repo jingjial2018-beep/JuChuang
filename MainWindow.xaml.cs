@@ -164,8 +164,35 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
     private void ToggleTopmost()
     {
-        Topmost = !Topmost;
-        if (_captionOverlay is not null) _captionOverlay.Topmost = Topmost;
+        var nextTopmost = !Topmost;
+        var ownerHwnd = new WindowInteropHelper(this).Handle;
+        var overlayHwnd = _captionOverlay is not null
+            ? new WindowInteropHelper(_captionOverlay).Handle
+            : IntPtr.Zero;
+        if (!nextTopmost)
+        {
+            // Clear owned overlay Topmost BEFORE clearing owner Topmost so Windows does not
+            // keep the owner locked in the HWND_TOPMOST band.
+            if (_captionOverlay is not null) _captionOverlay.Topmost = false;
+            Topmost = false;
+            if (overlayHwnd != IntPtr.Zero)
+                NativeMethods.SetWindowPos(overlayHwnd, NativeMethods.HWND_NOTOPMOST, 0, 0, 0, 0,
+                    NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE);
+            if (ownerHwnd != IntPtr.Zero)
+                NativeMethods.SetWindowPos(ownerHwnd, NativeMethods.HWND_NOTOPMOST, 0, 0, 0, 0,
+                    NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE);
+        }
+        else
+        {
+            Topmost = true;
+            if (_captionOverlay is not null) _captionOverlay.Topmost = true;
+            if (ownerHwnd != IntPtr.Zero)
+                NativeMethods.SetWindowPos(ownerHwnd, NativeMethods.HWND_TOPMOST, 0, 0, 0, 0,
+                    NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE);
+            if (overlayHwnd != IntPtr.Zero)
+                NativeMethods.SetWindowPos(overlayHwnd, NativeMethods.HWND_TOPMOST, 0, 0, 0, 0,
+                    NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE);
+        }
         SyncCaptionOverlay();
     }
 

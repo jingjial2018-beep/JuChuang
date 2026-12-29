@@ -396,7 +396,7 @@
                                         </Grid.ToolTip>
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition x:Name="AccountAvatarColumn" Width="60" />
-                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition x:Name="AccountDetailsColumn" Width="*" />
                                             <ColumnDefinition x:Name="AccountCloseColumn" Width="24" />
                                         </Grid.ColumnDefinitions>
                                         <Grid x:Name="AccountAvatarGrid" Width="52" Height="52" VerticalAlignment="Center" HorizontalAlignment="Center" ClipToBounds="False">
@@ -457,6 +457,7 @@
                                             <Setter TargetName="AccountAvatarGrid" Property="Width" Value="44" />
                                             <Setter TargetName="AccountAvatarGrid" Property="Height" Value="44" />
                                             <Setter TargetName="AccountAvatarColumn" Property="Width" Value="*" />
+                                            <Setter TargetName="AccountDetailsColumn" Property="Width" Value="0" />
                                             <Setter TargetName="AccountCloseColumn" Property="Width" Value="0" />
                                             <Setter TargetName="AccountItemGrid" Property="Height" Value="64" />
                                             <Setter TargetName="AccountAvatarGrid" Property="HorizontalAlignment" Value="Center" />
@@ -512,18 +513,20 @@
                         <Border x:Name="SidebarWeChatVersionFooter" Grid.Row="2" BorderThickness="0"
                                 Padding="10,6,10,12">
                             <Border Background="#EAEFF5" CornerRadius="10" Padding="12,10">
-                                <StackPanel>
-                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <StackPanel HorizontalAlignment="Center">
+                                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
                                         <Ellipse Width="7" Height="7" Fill="#12B76A" VerticalAlignment="Center" />
                                         <TextBlock x:Name="WindowCountText" Text="已接入 0 个窗口" Margin="7,0,0,0"
-                                                   FontSize="14" FontWeight="SemiBold" Foreground="#1F2937"
+                                                   FontSize="13.5" FontWeight="Medium" Foreground="#1F2937"
                                                    TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
                                     </StackPanel>
                                     <TextBlock x:Name="SidebarWeChatVersionText" Text="微信版本：未检测到"
                                                Margin="0,5,0,0" FontSize="11.5" Foreground="#7A8599"
+                                               HorizontalAlignment="Center"
                                                TextTrimming="CharacterEllipsis" />
                                     <TextBlock x:Name="StatusMessageText" Margin="0,4,0,0" FontSize="11.5"
-                                               Foreground="#667085" TextTrimming="CharacterEllipsis"
+                                               Foreground="#667085" HorizontalAlignment="Center"
+                                               TextTrimming="CharacterEllipsis"
                                                Visibility="Collapsed" />
                                     <!-- Retained collapsed elements for status/probe compatibility -->
                                     <TextBlock x:Name="CurrentTitleText" Text="等待客户端" Visibility="Collapsed" />

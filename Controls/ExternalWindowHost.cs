@@ -1965,8 +1965,13 @@ public sealed class ExternalWindowHost : HwndHost
         if (ownerRoot == IntPtr.Zero || !NativeMethods.GetWindowRect(ownerRoot, out var ownerRect)
             || !NativeMethods.GetWindowRect(popup, out var popupRect))
             return;
-        // Skip small context menus, tooltips, and emoji pickers.
-        if (popupRect.Width < 280 || popupRect.Height < 220)
+        // Convert to logical DIPs so high-DPI popup menus (e.g. WeChat's bottom-left
+        // 155x200 DIP menu at 200% scaling) are never mistaken for large dialogs.
+        var dpi = NativeMethods.GetDpiForWindow(popup);
+        var scale = dpi > 0 ? dpi / 96.0 : 1.0;
+        var logicalW = popupRect.Width / scale;
+        var logicalH = popupRect.Height / scale;
+        if (logicalW < 360 || logicalH < 300)
             return;
         _centeredPopups[popup] = 0;
 

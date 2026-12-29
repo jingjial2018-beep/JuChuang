@@ -18,7 +18,7 @@ namespace JuChuang.Controls;
 internal sealed class CaptionOverlayWindow : Window
 {
     private const double ButtonWidthDip = 44;
-    private const double ButtonHeightDip = 40;
+    private const double ButtonHeightDip = 32;
     private static readonly Brush HitBrush = new SolidColorBrush(Color.FromArgb(1, 0, 0, 0));
     private static readonly Brush TransparentPill = Brushes.Transparent;
     private static readonly Brush HoverPill = new SolidColorBrush(Color.FromArgb(20, 0, 0, 0));
@@ -91,8 +91,8 @@ internal sealed class CaptionOverlayWindow : Window
 
         var pill = new Border
         {
-            Margin = new Thickness(4, 4, 4, 4),
-            CornerRadius = new CornerRadius(8),
+            Margin = new Thickness(4, 3, 4, 3),
+            CornerRadius = new CornerRadius(7),
             Background = TransparentPill
         };
         var glyph = new Path
