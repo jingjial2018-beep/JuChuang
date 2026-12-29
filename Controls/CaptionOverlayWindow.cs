@@ -15,10 +15,8 @@ namespace JuChuang.Controls;
 internal sealed class CaptionOverlayWindow : Window
 {
     private const double ButtonWidthDip = 44;
-    private const double ButtonHeightDip = 40;
+    private const double ButtonHeightDip = 36;
     private static readonly Brush HitBrush = new SolidColorBrush(Color.FromArgb(1, 0, 0, 0));
-    private static readonly Brush NeutralHoverBrush = new SolidColorBrush(Color.FromArgb(20, 0, 0, 0));
-    private static readonly Brush CloseHoverBrush = new SolidColorBrush(Color.FromArgb(36, 232, 17, 35));
 
     public event Action? MinimizeRequested;
     public event Action? MaximizeToggleRequested;
@@ -40,9 +38,9 @@ internal sealed class CaptionOverlayWindow : Window
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(ButtonWidthDip) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(ButtonWidthDip) });
 
-        grid.Children.Add(CreateZone(0, NeutralHoverBrush, () => MinimizeRequested?.Invoke()));
-        grid.Children.Add(CreateZone(1, NeutralHoverBrush, () => MaximizeToggleRequested?.Invoke()));
-        grid.Children.Add(CreateZone(2, CloseHoverBrush, () => CloseRequested?.Invoke()));
+        grid.Children.Add(CreateZone(0, () => MinimizeRequested?.Invoke()));
+        grid.Children.Add(CreateZone(1, () => MaximizeToggleRequested?.Invoke()));
+        grid.Children.Add(CreateZone(2, () => CloseRequested?.Invoke()));
         Content = grid;
 
         SourceInitialized += (_, _) =>
@@ -55,7 +53,7 @@ internal sealed class CaptionOverlayWindow : Window
         };
     }
 
-    private static Border CreateZone(int column, Brush hoverBrush, Action onClick)
+    private static Border CreateZone(int column, Action onClick)
     {
         var border = new Border
         {
@@ -63,8 +61,6 @@ internal sealed class CaptionOverlayWindow : Window
             Cursor = System.Windows.Input.Cursors.Arrow
         };
         Grid.SetColumn(border, column);
-        border.MouseEnter += (_, _) => border.Background = hoverBrush;
-        border.MouseLeave += (_, _) => border.Background = HitBrush;
         border.MouseLeftButtonUp += (_, e) =>
         {
             e.Handled = true;

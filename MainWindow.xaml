@@ -505,18 +505,18 @@
                         </ListBox>
                         <Border x:Name="SidebarWeChatVersionFooter" Grid.Row="2" BorderThickness="0"
                                 Padding="14,6,14,14">
-                            <Border Background="#EAEFF5" CornerRadius="10" Padding="12,9">
+                            <Border Background="#EAEFF5" CornerRadius="10" Padding="12,10">
                                 <StackPanel>
                                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                         <Ellipse Width="6" Height="6" Fill="#12B76A" VerticalAlignment="Center" />
                                         <TextBlock x:Name="WindowCountText" Text="已接入 0 个窗口" Margin="7,0,0,0"
-                                                   FontSize="12" FontWeight="Medium" Foreground="#344054"
+                                                   FontSize="13" FontWeight="Medium" Foreground="#344054"
                                                    TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
                                     </StackPanel>
                                     <TextBlock x:Name="SidebarWeChatVersionText" Text="本机微信版本：未检测到"
-                                               Margin="13,4,0,0" FontSize="11.5" Foreground="#8A94A6"
+                                               Margin="13,5,0,0" FontSize="12.5" Foreground="#7A8599"
                                                TextTrimming="CharacterEllipsis" />
-                                    <TextBlock x:Name="StatusMessageText" Margin="13,4,0,0" FontSize="11.5"
+                                    <TextBlock x:Name="StatusMessageText" Margin="13,4,0,0" FontSize="12"
                                                Foreground="#667085" TextTrimming="CharacterEllipsis"
                                                Visibility="Collapsed" />
                                     <!-- Retained collapsed elements for status/probe compatibility -->
