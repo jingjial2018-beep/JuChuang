@@ -111,8 +111,6 @@ internal static class NativeMethods
     internal static readonly IntPtr HWND_TOP = IntPtr.Zero;
     internal static readonly IntPtr HWND_TOPMOST = new(-1);
     internal static readonly IntPtr HWND_NOTOPMOST = new(-2);
-    internal static readonly IntPtr HWND_TOPMOST = new(-1);
-    internal static readonly IntPtr HWND_NOTOPMOST = new(-2);
     internal const int DWMWA_NCRENDERING_POLICY = 2;
     internal const int DWMWA_TRANSITIONS_FORCEDISABLED = 3;
     internal const int DWMWA_EXTENDED_FRAME_BOUNDS = 9;
