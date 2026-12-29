@@ -10,9 +10,9 @@ using JuChuang.Services;
 namespace JuChuang.Controls;
 
 /// <summary>
-/// Keeps native client windows visually inside the WPF surface while leaving
-/// them as top-level windows.  WeChat 4.x changes to its inactive palette when
-/// re-parented as WS_CHILD, so visual hosting preserves the native appearance.
+/// Hosts native client windows inside the WPF surface using true SetParent + WS_CHILD
+/// embedding first (single-layer, zero floating feel, Win11 native DWM corners) and
+/// falls back seamlessly to top-level overlay hosting if a client rejects SetParent.
 /// </summary>
 public sealed class ExternalWindowHost : HwndHost
 {
@@ -1560,6 +1560,8 @@ public sealed class ExternalWindowHost : HwndHost
         Volatile.Write(ref _trailingTimerQueued, 0);
         _trailingLocationRechecks.Clear();
         _lastLocationEventTicks.Clear();
+        _lastChildScreenPos.Clear();
+        _centeredPopups.Clear();
         if (_dialogShowHook != IntPtr.Zero) { NativeMethods.UnhookWinEvent(_dialogShowHook); _dialogShowHook = IntPtr.Zero; }
         foreach (var owner in _hiddenDialogs.Keys.ToArray()) ReleaseOwnedLoginDialog(owner);
         if (_moveSizeHook != IntPtr.Zero) { NativeMethods.UnhookWinEvent(_moveSizeHook); _moveSizeHook = IntPtr.Zero; }
@@ -1973,6 +1975,13 @@ public sealed class ExternalWindowHost : HwndHost
         var logicalH = popupRect.Height / scale;
         if (logicalW < 360 || logicalH < 300)
             return;
+        if (_centeredPopups.Count > 32)
+        {
+            foreach (var stale in _centeredPopups.Keys.ToArray())
+            {
+                if (!NativeMethods.IsWindow(stale)) _centeredPopups.TryRemove(stale, out _);
+            }
+        }
         _centeredPopups[popup] = 0;
 
         var ownerCenterX = ownerRect.Left + ownerRect.Width / 2;

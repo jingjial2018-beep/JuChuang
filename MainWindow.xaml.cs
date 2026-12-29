@@ -158,7 +158,9 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             _captionOverlay.MaximizeToggleRequested += ToggleMaximize;
             _captionOverlay.CloseRequested += HideToTray;
         }
-        _captionOverlay.Topmost = Topmost;
+        // Never set _captionOverlay.Topmost independently: owned windows automatically
+        // follow Owner's Topmost Z-band, and setting Topmost on an owned window causes
+        // Windows to keep the Owner stuck in HWND_TOPMOST after unpinning.
         _captionOverlay.SyncToHost(ClientArea, visible: true, isPinned: Topmost, showGlyphs: showGlyphs);
     }
 
@@ -166,34 +168,29 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     {
         var nextTopmost = !Topmost;
         var ownerHwnd = new WindowInteropHelper(this).Handle;
-        var overlayHwnd = _captionOverlay is not null
-            ? new WindowInteropHelper(_captionOverlay).Handle
-            : IntPtr.Zero;
         if (!nextTopmost)
         {
-            // Clear owned overlay Topmost BEFORE clearing owner Topmost so Windows does not
-            // keep the owner locked in the HWND_TOPMOST band.
-            if (_captionOverlay is not null) _captionOverlay.Topmost = false;
+            // Temporarily hide the owned overlay while demoting Owner to HWND_NOTOPMOST
+            // so Windows cleanly removes the entire owner-owned group from the topmost band.
+            _captionOverlay?.Hide();
             Topmost = false;
-            if (overlayHwnd != IntPtr.Zero)
-                NativeMethods.SetWindowPos(overlayHwnd, NativeMethods.HWND_NOTOPMOST, 0, 0, 0, 0,
-                    NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE);
             if (ownerHwnd != IntPtr.Zero)
+            {
                 NativeMethods.SetWindowPos(ownerHwnd, NativeMethods.HWND_NOTOPMOST, 0, 0, 0, 0,
                     NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE);
+            }
+            SyncCaptionOverlay();
         }
         else
         {
             Topmost = true;
-            if (_captionOverlay is not null) _captionOverlay.Topmost = true;
             if (ownerHwnd != IntPtr.Zero)
+            {
                 NativeMethods.SetWindowPos(ownerHwnd, NativeMethods.HWND_TOPMOST, 0, 0, 0, 0,
                     NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE);
-            if (overlayHwnd != IntPtr.Zero)
-                NativeMethods.SetWindowPos(overlayHwnd, NativeMethods.HWND_TOPMOST, 0, 0, 0, 0,
-                    NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE);
+            }
+            SyncCaptionOverlay();
         }
-        SyncCaptionOverlay();
     }
 
     private void CloseCaptionOverlay()
@@ -481,7 +478,6 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         if (WindowState == WindowState.Maximized)
         {
             RootChromeBorder.Padding = SystemParameters.WindowResizeBorderThickness;
-            MaximizedOutlineBorder.BorderThickness = new Thickness(0);
             if (!_wasMaximized)
                 _sidebarCollapsedBeforeMaximize = IsSidebarCollapsed;
             _wasMaximized = true;
@@ -492,7 +488,6 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         else if (WindowState == WindowState.Normal)
         {
             RootChromeBorder.Padding = new Thickness(0);
-            MaximizedOutlineBorder.BorderThickness = new Thickness(0);
             SidebarToggleButton.IsEnabled = true;
             SidebarToggleButton.Visibility = Visibility.Visible;
             if (_wasMaximized)

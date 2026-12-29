@@ -33,104 +33,10 @@ public partial class MainWindow
     private void InitializeTaskbarAnchor()
     {
         // Under true SetParent + WS_CHILD single-window hosting, MainWindow itself is the
-        // sole top-level window. Skipping the legacy transparent 1x1/blank taskbar anchor
-        // restores real Windows DWM live taskbar thumbnail previews and native Win11
-        // minimize/maximize/restore transition animations.
+        // sole top-level window. Using MainWindow directly as the taskbar window restores
+        // real Windows DWM live taskbar thumbnail previews and native Win11 animations.
         ShowInTaskbar = true;
         TaskbarItemInfo ??= new TaskbarItemInfo();
-        return;
-
-        if (_taskbarAnchor is not null || _isClosing) return;
-
-        var anchor = new Window
-        {
-            Title = "JNest",
-            Icon = Icon,
-            WindowStyle = WindowStyle.None,
-            AllowsTransparency = true,
-            Background = Brushes.Transparent,
-            ResizeMode = ResizeMode.CanMinimize,
-            ShowInTaskbar = true,
-            ShowActivated = false,
-            WindowStartupLocation = WindowStartupLocation.Manual,
-            Left = Left,
-            Top = Top,
-            Width = ActualWidth > 0 ? ActualWidth : Width,
-            Height = ActualHeight > 0 ? ActualHeight : Height,
-            TaskbarItemInfo = new TaskbarItemInfo()
-        };
-
-        anchor.SourceInitialized += (_, _) =>
-        {
-            _taskbarAnchorHandle = new WindowInteropHelper(anchor).Handle;
-            if (_taskbarAnchorHandle == IntPtr.Zero) return;
-            EnsureTaskbarButtonStyle(_taskbarAnchorHandle);
-            ApplyJNestTaskbarIconTo(_taskbarAnchorHandle);
-            // Disable the anchor's standalone DWM minimize/restore transition so the
-            // invisible taskbar anchor never animates separately from MainWindow + Client.
-            var disableTransitions = 1;
-            NativeMethods.DwmSetWindowAttribute(
-                _taskbarAnchorHandle,
-                NativeMethods.DWMWA_TRANSITIONS_FORCEDISABLED,
-                ref disableTransitions,
-                sizeof(int));
-        };
-
-        anchor.StateChanged += (_, _) => HandleTaskbarAnchorStateChanged();
-        anchor.Activated += (_, _) =>
-        {
-            if (_isClosing || _isAnchorMinimized || !IsVisible) return;
-            if (IsJNestProtected)
-            {
-                Activate();
-                LockPasswordInput.Focus();
-                return;
-            }
-            if (GetTopmostHostedModal() is not null)
-            {
-                RestoreHostedModalFromUserClick();
-                return;
-            }
-            WindowHost.EnsureShellAboveClient();
-            TriggerForegroundBadgeCalibration();
-            if (SelectedEntry is { IsAttached: true })
-                WindowHost.ActivateCurrentWindow();
-            else
-                Activate();
-        };
-        anchor.Closing += (_, e) =>
-        {
-            if (_anchorClosingByHost || _isClosing) return;
-            e.Cancel = true;
-            _ = Dispatcher.BeginInvoke(new Action(Close));
-        };
-
-        _taskbarAnchor = anchor;
-        anchor.Show();
-        _taskbarAnchorHandle = new WindowInteropHelper(anchor).Handle;
-        if (_taskbarAnchorHandle == IntPtr.Zero) return;
-
-        // Keep MainWindow out of the taskbar; Anchor is the sole stable taskbar button.
-        ShowInTaskbar = false;
-        var shellHandle = new WindowInteropHelper(this).Handle;
-        if (shellHandle != IntPtr.Zero)
-        {
-            long exStyle = NativeMethods.GetWindowLongPtr(shellHandle, NativeMethods.GWL_EXSTYLE).ToInt64();
-            long desired = (exStyle | NativeMethods.WS_EX_TOOLWINDOW) & ~NativeMethods.WS_EX_APPWINDOW;
-            if (desired != exStyle)
-            {
-                NativeMethods.SetWindowLongPtr(shellHandle, NativeMethods.GWL_EXSTYLE, new IntPtr(desired));
-                NativeMethods.SetWindowPos(shellHandle, IntPtr.Zero, 0, 0, 0, 0,
-                    NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE
-                    | NativeMethods.SWP_NOZORDER | NativeMethods.SWP_NOACTIVATE
-                    | NativeMethods.SWP_FRAMECHANGED);
-            }
-            NativeMethods.SetWindowLongPtr(shellHandle, NativeMethods.GWLP_HWNDPARENT, _taskbarAnchorHandle);
-        }
-
-        WindowHost.SetTaskbarAnchorHandle(_taskbarAnchorHandle);
-        SyncTaskbarAnchorBounds(ignoreVisibility: true);
-        UpdateTaskbarUnreadOverlay();
     }
 
     private void HandleTaskbarAnchorStateChanged()

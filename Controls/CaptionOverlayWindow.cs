@@ -19,18 +19,24 @@ internal sealed class CaptionOverlayWindow : Window
 {
     private const double ButtonWidthDip = 44;
     private const double ButtonHeightDip = 32;
-    private static readonly Brush HitBrush = new SolidColorBrush(Color.FromArgb(1, 0, 0, 0));
+    private static readonly Brush HitBrush = CreateFrozenBrush(Color.FromArgb(1, 0, 0, 0));
     private static readonly Brush TransparentPill = Brushes.Transparent;
-    private static readonly Brush HoverPill = new SolidColorBrush(Color.FromArgb(20, 0, 0, 0));
-    private static readonly Brush CloseHoverPill = new SolidColorBrush(Color.FromArgb(46, 232, 17, 35));
-    private static readonly Brush PinnedActivePill = new SolidColorBrush(Color.FromArgb(30, 18, 183, 106));
-    private static readonly Brush GlyphStroke = new SolidColorBrush(Color.FromRgb(52, 64, 84));
-    private static readonly Brush PinnedGlyphStroke = new SolidColorBrush(Color.FromRgb(18, 150, 90));
+    private static readonly Brush HoverPill = CreateFrozenBrush(Color.FromArgb(20, 0, 0, 0));
+    private static readonly Brush CloseHoverPill = CreateFrozenBrush(Color.FromArgb(46, 232, 17, 35));
+    private static readonly Brush PinnedActivePill = CreateFrozenBrush(Color.FromArgb(30, 18, 183, 106));
+    private static readonly Brush GlyphStroke = CreateFrozenBrush(Color.FromRgb(52, 64, 84));
+    private static readonly Brush PinnedGlyphStroke = CreateFrozenBrush(Color.FromRgb(18, 150, 90));
+
+    private static SolidColorBrush CreateFrozenBrush(Color color)
+    {
+        var brush = new SolidColorBrush(color);
+        brush.Freeze();
+        return brush;
+    }
 
     private readonly Border[] _pills = new Border[4];
     private readonly Path[] _glyphs = new Path[4];
     private bool _isPinned;
-    private bool _showGlyphs;
 
     public event Action? PinToggleRequested;
     public event Action? MinimizeRequested;
@@ -143,7 +149,6 @@ internal sealed class CaptionOverlayWindow : Window
     public void UpdateVisualState(bool isPinned, bool showGlyphs)
     {
         _isPinned = isPinned;
-        _showGlyphs = showGlyphs;
         for (var i = 0; i < _glyphs.Length; i++)
         {
             _glyphs[i].Visibility = showGlyphs ? Visibility.Visible : Visibility.Collapsed;

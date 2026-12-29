@@ -216,9 +216,6 @@
             Background="{StaticResource WindowBackgroundBrush}"
             BorderThickness="0"
             CornerRadius="0">
-        <Border x:Name="MaximizedOutlineBorder"
-                BorderBrush="#D5DAE2"
-                BorderThickness="0">
         <Grid ClipToBounds="True">
             <Grid x:Name="WorkspaceContentGrid">
                 <Grid.ColumnDefinitions>
@@ -513,19 +510,17 @@
                         <Border x:Name="SidebarWeChatVersionFooter" Grid.Row="2" BorderThickness="0"
                                 Padding="10,6,10,12">
                             <Border Background="#EAEFF5" CornerRadius="10" Padding="12,10">
-                                <StackPanel HorizontalAlignment="Center">
-                                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                <StackPanel HorizontalAlignment="Left">
+                                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Left" VerticalAlignment="Center">
                                         <Ellipse Width="7" Height="7" Fill="#12B76A" VerticalAlignment="Center" />
                                         <TextBlock x:Name="WindowCountText" Text="已接入 0 个窗口" Margin="7,0,0,0"
                                                    FontSize="13.5" FontWeight="Medium" Foreground="#1F2937"
                                                    TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
                                     </StackPanel>
                                     <TextBlock x:Name="SidebarWeChatVersionText" Text="微信版本：未检测到"
-                                               Margin="0,5,0,0" FontSize="11.5" Foreground="#7A8599"
-                                               HorizontalAlignment="Center"
-                                               TextTrimming="CharacterEllipsis" />
+                                               Visibility="Collapsed" />
                                     <TextBlock x:Name="StatusMessageText" Margin="0,4,0,0" FontSize="11.5"
-                                               Foreground="#667085" HorizontalAlignment="Center"
+                                               Foreground="#667085" HorizontalAlignment="Left"
                                                TextTrimming="CharacterEllipsis"
                                                Visibility="Collapsed" />
                                     <!-- Retained collapsed elements for status/probe compatibility -->
@@ -720,6 +715,5 @@
                 </StackPanel>
             </Border>
         </Grid>
-        </Border>
     </Border>
 </Window>
