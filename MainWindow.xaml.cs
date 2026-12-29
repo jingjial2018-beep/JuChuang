@@ -170,9 +170,10 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         var ownerHwnd = new WindowInteropHelper(this).Handle;
         if (!nextTopmost)
         {
-            // Temporarily hide the owned overlay while demoting Owner to HWND_NOTOPMOST
-            // so Windows cleanly removes the entire owner-owned group from the topmost band.
-            _captionOverlay?.Hide();
+            // Physically destroy the owned overlay before demoting Owner to HWND_NOTOPMOST
+            // so Windows cannot carry a stale WS_EX_TOPMOST bit from the owned window back
+            // onto MainWindow when re-showing it.
+            CloseCaptionOverlay();
             Topmost = false;
             if (ownerHwnd != IntPtr.Zero)
             {

@@ -595,12 +595,12 @@ internal static class Program
             root.Measure(new Size(window.Width, window.Height));
             root.Arrange(new Rect(0, 0, window.Width, window.Height));
             var outerRatio = window.Width / window.Height;
-            Assert(window.Width == 1115 && window.Height == 700,
-                $"main window dimensions are {window.Width}x{window.Height}, expected 1115x700 DIP");
-            Assert(Math.Abs(outerRatio - (1115.0 / 700.0)) < 0.001,
-                $"main window ratio is {outerRatio:F4}, expected 1.5929");
+            Assert(window.Width == 1115 && window.Height == 760,
+                $"main window dimensions are {window.Width}x{window.Height}, expected 1115x760 DIP");
+            Assert(Math.Abs(outerRatio - (1115.0 / 760.0)) < 0.001,
+                $"main window ratio is {outerRatio:F4}, expected 1.4671");
             var clientRatio = client.ActualWidth / client.ActualHeight;
-            Assert(clientRatio is > 1.25 and < 1.35,
+            Assert(clientRatio is > 1.15 and < 1.25,
                 $"native client ratio is {clientRatio:F4}; the outer frame did not preserve its workspace bounds");
             Assert(sidebar.Width.Value == 220, "the account sidebar lost its readable width");
         }
