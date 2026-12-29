@@ -40,6 +40,11 @@ public partial class MainWindow
         EnsureMainWindowTaskbarButton();
         ApplyJNestTaskbarIcon();
         var handle = new WindowInteropHelper(this).Handle;
+        // Strip WS_SYSMENU so Windows never paints a classic caption close button over
+        // GlassFrameThickness=-1 while keeping WS_CAPTION | WS_THICKFRAME for Win11 DWM corners.
+        var style = NativeMethods.GetWindowLongPtr(handle, NativeMethods.GWL_STYLE).ToInt64();
+        NativeMethods.SetWindowLongPtr(handle, NativeMethods.GWL_STYLE,
+            new IntPtr(unchecked((nint)(style & ~NativeMethods.WS_SYSMENU))));
         var cornerPreference = NativeMethods.DWMWCP_ROUND;
         NativeMethods.DwmSetWindowAttribute(
             handle,

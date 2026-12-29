@@ -958,20 +958,44 @@ public sealed class ExternalWindowHost : HwndHost
             {
                 NativeMethods.ShowWindowAsync(_currentHandle, NativeMethods.SW_RESTORE);
             }
-            var childW = state.CenterInHost ? Math.Max(1, Math.Min(state.Rect.Width, hostRect.Width)) : Math.Max(1, hostRect.Width);
-            var childH = state.CenterInHost ? Math.Max(1, Math.Min(state.Rect.Height, hostRect.Height)) : Math.Max(1, hostRect.Height);
-            var childX = state.CenterInHost ? Math.Max(0, (hostRect.Width - childW) / 2) : 0;
-            var childY = state.CenterInHost ? Math.Max(0, (hostRect.Height - childH) / 2) : 0;
-            // Pure async SetWindowPos without SWP_FRAMECHANGED prevents cross-process
-            // SetParent resize deadlocks with WeChat Qt / Electron message loops.
-            NativeMethods.SetWindowPos(
-                _currentHandle,
-                IntPtr.Zero,
-                childX,
-                childY,
-                childW,
-                childH,
-                NativeMethods.SWP_NOZORDER | NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_ASYNCWINDOWPOS);
+            if (state.CenterInHost)
+            {
+                var childW = Math.Max(1, Math.Min(state.Rect.Width, hostRect.Width));
+                var childH = Math.Max(1, Math.Min(state.Rect.Height, hostRect.Height));
+                var childX = Math.Max(0, (hostRect.Width - childW) / 2);
+                var childY = Math.Max(0, (hostRect.Height - childH) / 2);
+                NativeMethods.SetWindowPos(
+                    _currentHandle,
+                    IntPtr.Zero,
+                    childX,
+                    childY,
+                    childW,
+                    childH,
+                    NativeMethods.SWP_NOZORDER | NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_ASYNCWINDOWPOS);
+            }
+            else
+            {
+                // Compensate for WeChat Qt's own non-client invisible resize frame (typically
+                // ~7px on left/right/bottom even under WS_CHILD), matching FocusWindow's
+                // nc_insets() expansion so the visible client fills flush to all host edges.
+                var ins = MeasureChildNcInsets(_currentHandle);
+                if (ins.Left == 0 && ins.Top == 0 && ins.Right == 0 && ins.Bottom == 0)
+                    ins = state.Insets;
+                var childX = -ins.Left;
+                var childY = -ins.Top;
+                var childW = Math.Max(1, hostRect.Width + ins.Left + ins.Right);
+                var childH = Math.Max(1, hostRect.Height + ins.Top + ins.Bottom);
+                // Pure async SetWindowPos without SWP_FRAMECHANGED prevents cross-process
+                // SetParent resize deadlocks with WeChat Qt / Electron message loops.
+                NativeMethods.SetWindowPos(
+                    _currentHandle,
+                    IntPtr.Zero,
+                    childX,
+                    childY,
+                    childW,
+                    childH,
+                    NativeMethods.SWP_NOZORDER | NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_ASYNCWINDOWPOS);
+            }
             SyncChildScreenPosition(_currentHandle);
             return;
         }
@@ -1877,6 +1901,21 @@ public sealed class ExternalWindowHost : HwndHost
         // (hostOrigin.X - 32000, hostOrigin.Y - 32000), which can exceed -32000 on positive
         // monitor coordinates. Use -16000 as the off-screen threshold for both child and top-level.
         return NativeMethods.GetWindowRect(handle, out var rect) && rect.Left <= -16000 && rect.Top <= -16000;
+    }
+
+    private static HostInsets MeasureChildNcInsets(IntPtr handle)
+    {
+        if (!NativeMethods.GetWindowRect(handle, out var wr)
+            || !NativeMethods.GetClientRect(handle, out var cr))
+            return default;
+        var origin = new NativeMethods.POINT();
+        if (!NativeMethods.ClientToScreen(handle, ref origin))
+            return default;
+        return new HostInsets(
+            Math.Clamp(origin.X - wr.Left, 0, 32),
+            Math.Clamp(origin.Y - wr.Top, 0, 32),
+            Math.Clamp(wr.Right - (origin.X + cr.Right), 0, 32),
+            Math.Clamp(wr.Bottom - (origin.Y + cr.Bottom), 0, 32));
     }
 
     // 计算顶层窗口四周不可见的 DWM 缩放边框宽度（Extended Frame Bounds 与窗口矩形之差）。
