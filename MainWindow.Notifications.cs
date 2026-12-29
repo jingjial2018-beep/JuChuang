@@ -644,7 +644,7 @@ public partial class MainWindow
         var isProtected = IsJNestProtected;
         var channelLabel = entry.Kind == ClientKind.WhatsApp ? "WhatsApp" : "微信";
         var title = isProtected ? "JNest · 新消息" : $"{entry.DisplayName} · {channelLabel}";
-        var unreadCount = entry.UnreadCount;
+        var unreadCount = entry.MessageAlertCount;
         var body = isProtected
             ? "解锁 JNest 后查看"
             : unreadCount > 0
