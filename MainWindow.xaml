@@ -215,6 +215,9 @@
             Background="{StaticResource WindowBackgroundBrush}"
             BorderThickness="0"
             CornerRadius="0">
+        <Border x:Name="MaximizedOutlineBorder"
+                BorderBrush="#D5DAE2"
+                BorderThickness="0">
         <Grid ClipToBounds="True">
             <Grid x:Name="WorkspaceContentGrid">
                 <Grid.ColumnDefinitions>
@@ -711,5 +714,6 @@
                 </StackPanel>
             </Border>
         </Grid>
+        </Border>
     </Border>
 </Window>

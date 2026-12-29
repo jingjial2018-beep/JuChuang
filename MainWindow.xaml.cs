@@ -136,8 +136,6 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     }
 
     private CaptionOverlayWindow? _captionOverlay;
-    private bool _isSoftMaximized;
-    private Rect _softRestoreBounds;
 
     private void SyncCaptionOverlay()
     {
@@ -445,6 +443,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         if (WindowState == WindowState.Maximized)
         {
             RootChromeBorder.Padding = new Thickness(7);
+            MaximizedOutlineBorder.BorderThickness = new Thickness(0, 1, 0, 0);
             if (!_wasMaximized)
                 _sidebarCollapsedBeforeMaximize = IsSidebarCollapsed;
             _wasMaximized = true;
@@ -455,6 +454,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         else if (WindowState == WindowState.Normal)
         {
             RootChromeBorder.Padding = new Thickness(0);
+            MaximizedOutlineBorder.BorderThickness = new Thickness(0);
             SidebarToggleButton.IsEnabled = true;
             SidebarToggleButton.Visibility = Visibility.Visible;
             if (_wasMaximized)
@@ -525,7 +525,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
     private void UpdateMaximizeGlyph()
     {
-        MaximizeGlyph.Data = (WindowState == WindowState.Maximized || _isSoftMaximized)
+        MaximizeGlyph.Data = WindowState == WindowState.Maximized
             ? RestoreGlyphGeometry
             : MaximizeGlyphGeometry;
     }
@@ -3080,70 +3080,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     private void Close_Click(object sender, RoutedEventArgs e) => Close();
 
     private void ToggleMaximize()
-    {
-        if (WindowState == WindowState.Maximized)
-        {
-            WindowState = WindowState.Normal;
-            _isSoftMaximized = false;
-            UpdateMaximizeGlyph();
-            return;
-        }
-
-        if (_isSoftMaximized)
-        {
-            _isSoftMaximized = false;
-            SidebarToggleButton.IsEnabled = true;
-            SidebarToggleButton.Visibility = Visibility.Visible;
-            if (_softRestoreBounds.Width >= MinWidth && _softRestoreBounds.Height >= MinHeight)
-            {
-                Left = _softRestoreBounds.Left;
-                Top = _softRestoreBounds.Top;
-                Width = _softRestoreBounds.Width;
-                Height = _softRestoreBounds.Height;
-            }
-            SetSidebarCollapsed(_sidebarCollapsedBeforeMaximize);
-            UpdateMaximizeGlyph();
-            QueueOverlayBoundsUpdate();
-            return;
-        }
-
-        var hwnd = new WindowInteropHelper(this).Handle;
-        var source = PresentationSource.FromVisual(this);
-        if (hwnd == IntPtr.Zero || source?.CompositionTarget is null)
-        {
-            WindowState = WindowState.Maximized;
-            return;
-        }
-
-        var monitor = NativeMethods.MonitorFromWindow(hwnd, NativeMethods.MONITOR_DEFAULTTONEAREST);
-        var info = new NativeMethods.MONITORINFO
-        {
-            cbSize = System.Runtime.InteropServices.Marshal.SizeOf<NativeMethods.MONITORINFO>()
-        };
-        if (monitor == IntPtr.Zero || !NativeMethods.GetMonitorInfo(monitor, ref info))
-        {
-            WindowState = WindowState.Maximized;
-            return;
-        }
-
-        _softRestoreBounds = new Rect(Left, Top, Width, Height);
-        _sidebarCollapsedBeforeMaximize = IsSidebarCollapsed;
-        _isSoftMaximized = true;
-        SetSidebarCollapsed(false);
-        SidebarToggleButton.IsEnabled = false;
-        SidebarToggleButton.Visibility = Visibility.Collapsed;
-
-        var fromDevice = source.CompositionTarget.TransformFromDevice;
-        var workTopLeft = fromDevice.Transform(new Point(info.rcWork.Left, info.rcWork.Top));
-        var workBottomRight = fromDevice.Transform(new Point(info.rcWork.Right, info.rcWork.Bottom));
-        const double marginDip = 6.0;
-        Left = workTopLeft.X + marginDip;
-        Top = workTopLeft.Y + marginDip;
-        Width = Math.Max(MinWidth, workBottomRight.X - workTopLeft.X - marginDip * 2);
-        Height = Math.Max(MinHeight, workBottomRight.Y - workTopLeft.Y - marginDip * 2);
-        UpdateMaximizeGlyph();
-        QueueOverlayBoundsUpdate();
-    }
+        => WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
 
     private void OnPropertyChanged([CallerMemberName] string? propertyName = null)
         => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(propertyName));
