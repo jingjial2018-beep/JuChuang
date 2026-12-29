@@ -684,7 +684,7 @@ internal static class Program
                 "WeChat version footer should be visible while the sidebar is expanded");
             Assert(footer.BorderThickness == new Thickness(0),
                 "divider above the WeChat version footer should be removed");
-            Assert(versionText.Text == "本机微信版本：未检测到",
+            Assert(versionText.Text == "微信版本：未检测到",
                 "missing WeChat version should use the 未检测 fallback");
 
             var wechat = new ClientWindowEntry(new IntPtr(1), 1, "WeChat", "WeChat",
@@ -694,7 +694,7 @@ internal static class Program
             entries.Add(wechat);
             entries.Add(whatsApp);
             Call(window, "UpdateSidebarWeChatVersion");
-            Assert(versionText.Text == "本机微信版本：v4.2.0.12",
+            Assert(versionText.Text == "微信版本：v4.2.0.12",
                 "footer did not select the detected WeChat version or included another client");
 
             Call(window, "SidebarToggle_Click", window, new RoutedEventArgs());
@@ -706,7 +706,7 @@ internal static class Program
 
             entries.Remove(wechat);
             Call(window, "UpdateSidebarWeChatVersion");
-            Assert(versionText.Text == "本机微信版本：未检测到",
+            Assert(versionText.Text == "微信版本：未检测到",
                 "footer did not return to 未检测 when no WeChat version remained");
         }
         finally { CloseWithoutPrompt(window); }

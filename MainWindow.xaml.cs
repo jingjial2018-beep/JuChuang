@@ -2317,7 +2317,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
                 else fallbackWeChatVersion ??= entry.ClientVersion;
             }
         }
-        WindowCountText.Text = $"发现 {online} 个窗口 • 已接入 {attached} 个";
+        WindowCountText.Text = $"已接入 {attached} 个窗口";
         ApplySidebarWeChatVersion(verifiedWeChatVersion ?? fallbackWeChatVersion);
     }
 
@@ -2336,12 +2336,12 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     {
         if (string.IsNullOrWhiteSpace(version))
         {
-            SidebarWeChatVersionText.Text = "本机微信版本：未检测到";
+            SidebarWeChatVersionText.Text = "微信版本：未检测到";
             return;
         }
 
         var normalizedVersion = version.Trim().TrimStart('v', 'V');
-        SidebarWeChatVersionText.Text = $"本机微信版本：v{normalizedVersion}";
+        SidebarWeChatVersionText.Text = $"微信版本：v{normalizedVersion}";
     }
 
     private void LoadPreviewEntries()
