@@ -588,9 +588,33 @@
                                        FontSize="16" FontWeight="SemiBold" Foreground="{StaticResource PrimaryTextBrush}"
                                        TextAlignment="Center" />
                             <TextBlock x:Name="EmptyStateDescription"
-                                       Text="点击左上角菜单中的“添加微信”，程序会自动发现并嵌入本地客户端。"
+                                       Text="点击左侧菜单（≡）中的“添加微信”或“添加 WhatsApp”，程序会自动发现并嵌入本地客户端。"
                                        Margin="0,8,0,0" FontSize="12" Foreground="{StaticResource SecondaryTextBrush}"
                                        TextWrapping="Wrap" TextAlignment="Center" LineHeight="20" />
+                            <Button x:Name="ReattachEmptyStateButton" Content="重新嵌入窗口"
+                                    Visibility="Collapsed" Click="PopOut_Click"
+                                    Margin="0,18,0,0" Padding="20,8" MinWidth="132"
+                                    HorizontalAlignment="Center" Cursor="Hand"
+                                    FontSize="13" FontWeight="Medium" Foreground="White"
+                                    Background="{StaticResource AccentBrush}" BorderThickness="0"
+                                    Focusable="False" FocusVisualStyle="{x:Null}">
+                                <Button.Template>
+                                    <ControlTemplate TargetType="Button">
+                                        <Border x:Name="BtnBorder" Background="{TemplateBinding Background}"
+                                                CornerRadius="8" Padding="{TemplateBinding Padding}">
+                                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                        </Border>
+                                        <ControlTemplate.Triggers>
+                                            <Trigger Property="IsMouseOver" Value="True">
+                                                <Setter TargetName="BtnBorder" Property="Background" Value="#1D4ED8" />
+                                            </Trigger>
+                                            <Trigger Property="IsPressed" Value="True">
+                                                <Setter TargetName="BtnBorder" Property="Background" Value="#1E40AF" />
+                                            </Trigger>
+                                        </ControlTemplate.Triggers>
+                                    </ControlTemplate>
+                                </Button.Template>
+                            </Button>
                         </StackPanel>
                     </Grid>
                 </Grid>

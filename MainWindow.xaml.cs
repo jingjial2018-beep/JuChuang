@@ -129,9 +129,6 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         };
         LocationChanged += (_, _) => QueueOverlayBoundsUpdate();
         SizeChanged += (_, _) => QueueOverlayBoundsUpdate();
-        WindowHost.ChildRequestedMinimize += MinimizeManagerWindow;
-        WindowHost.ChildRequestedMaximizeToggle += ToggleMaximize;
-        WindowHost.ChildRequestedClose += HideToTray;
         WindowHost.ChildRequestedDragMove += BeginWindowDragMove;
     }
 
@@ -144,7 +141,8 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             && WindowHost.Visibility == Visibility.Visible
             && EmptyState.Visibility != Visibility.Visible
             && GetTopmostHostedModal() is null;
-        var showGlyphs = SelectedEntry?.Kind == ClientKind.WhatsApp;
+        var showGlyphs = SelectedEntry?.Kind == ClientKind.WhatsApp
+            || (SelectedEntry?.Kind == ClientKind.WeChat && SelectedEntry.SessionState == ClientSessionState.Login);
         if (!shouldShow)
         {
             _captionOverlay?.SyncToHost(ClientArea, visible: false, isPinned: Topmost, showGlyphs: showGlyphs);
@@ -608,6 +606,8 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             return;
         }
 
+        StartupService.RefreshIfEnabled();
+
         if (IsJNestProtected)
         {
             _scanTimer.Start();
@@ -659,6 +659,8 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
     private void Window_Closing(object? sender, CancelEventArgs e)
     {
+        StartupService.RefreshIfEnabled();
+
         if (IsJNestProtected)
         {
             // A normal or tray close cannot bypass the lock. In particular, never
@@ -765,6 +767,8 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     /// </summary>
     private async Task TryScanAndAttachAsync()
     {
+        StartupService.RefreshIfEnabled();
+
         if (IsJNestProtected) return;
         // 失败后不再追加“补扫”：ScanAndAttachAsync 在 finally 中释放扫描锁，5 秒周期的
         // 扫描定时器会自然重新发现窗口状态；额外补扫在持续失败时只会让失败次数和负载翻倍。
@@ -1220,7 +1224,9 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
             foreach (var discoveredCandidate in candidates)
             {
-                if (IsJNestProtected) return;
+                StartupService.RefreshIfEnabled();
+
+        if (IsJNestProtected) return;
                 var candidate = discoveredCandidate;
                 var existingEntry = Entries.FirstOrDefault(entry => entry.Handle == candidate.Handle);
                 // Current window size is not a reliable login signal after WPF
@@ -1607,6 +1613,8 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
     private void AccountsList_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
+        StartupService.RefreshIfEnabled();
+
         if (IsJNestProtected) return;
         if (AccountsList.SelectedItem is ClientWindowEntry entry)
         {
@@ -1855,11 +1863,13 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
     private void ShowSelectedEntry()
     {
+        StartupService.RefreshIfEnabled();
+
         if (IsJNestProtected) return;
         var entry = SelectedEntry;
         if (entry is null)
         {
-            SetEmptyState("还没有接入客户端窗口", "点击右上角菜单中的“添加微信”或“添加 WhatsApp”，程序会自动发现并嵌入本地客户端。");
+            SetEmptyState("还没有接入客户端窗口", "点击左侧菜单（≡）中的“添加微信”或“添加 WhatsApp”，程序会自动发现并嵌入本地客户端。");
             CurrentTitleText.Text = "等待客户端";
             CurrentStatusText.Text = "尚未接入";
             CurrentStatusDot.Fill = new SolidColorBrush(Color.FromRgb(148, 163, 184));
@@ -1895,7 +1905,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             PopOutButtonText.Text = "嵌入窗口";
             PopOutButton.ToolTip = "将当前客户端重新嵌入 JNest";
             WindowHost.HideAll();
-            SetEmptyState("窗口已弹出到桌面", "点击顶部“嵌入窗口”即可把它放回JNest。");
+            SetEmptyState("窗口已弹出到桌面", "点击下方按钮，或在左侧菜单（≡）中选择“嵌入窗口”，即可放回 JNest。", showReattachButton: true);
             return;
         }
 
@@ -2274,13 +2284,14 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         }
     }
 
-    private void SetEmptyState(string title, string description)
+    private void SetEmptyState(string title, string description, bool showReattachButton = false)
     {
         _renderRefreshGeneration++;
         WindowHost.HideAll();
         WindowHost.Visibility = Visibility.Collapsed;
         EmptyStateTitle.Text = title;
         EmptyStateDescription.Text = description;
+        ReattachEmptyStateButton.Visibility = showReattachButton ? Visibility.Visible : Visibility.Collapsed;
         EmptyState.Visibility = Visibility.Visible;
         SyncCaptionOverlay();
     }
@@ -3063,6 +3074,8 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
         // The in-window lock surface is fixed in place. Leave window-control
         // buttons interactive, but block dragging/double-click resizing.
+        StartupService.RefreshIfEnabled();
+
         if (IsJNestProtected)
         {
             e.Handled = true;
