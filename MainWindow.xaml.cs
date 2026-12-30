@@ -129,9 +129,6 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         };
         LocationChanged += (_, _) => QueueOverlayBoundsUpdate();
         SizeChanged += (_, _) => QueueOverlayBoundsUpdate();
-        WindowHost.ChildRequestedMinimize += MinimizeManagerWindow;
-        WindowHost.ChildRequestedMaximizeToggle += ToggleMaximize;
-        WindowHost.ChildRequestedClose += HideToTray;
         WindowHost.ChildRequestedDragMove += BeginWindowDragMove;
     }
 
@@ -144,7 +141,8 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             && WindowHost.Visibility == Visibility.Visible
             && EmptyState.Visibility != Visibility.Visible
             && GetTopmostHostedModal() is null;
-        var showGlyphs = SelectedEntry?.Kind == ClientKind.WhatsApp;
+        var showGlyphs = SelectedEntry?.Kind == ClientKind.WhatsApp
+            || (SelectedEntry?.Kind == ClientKind.WeChat && SelectedEntry.SessionState == ClientSessionState.Login);
         if (!shouldShow)
         {
             _captionOverlay?.SyncToHost(ClientArea, visible: false, isPinned: Topmost, showGlyphs: showGlyphs);
@@ -608,6 +606,8 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             return;
         }
 
+        StartupService.RefreshIfEnabled();
+
         if (IsJNestProtected)
         {
             _scanTimer.Start();
@@ -615,7 +615,6 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             return;
         }
 
-        ShowTemporaryStatus("JNest已启动，正在后台发现本地客户端…");
         // 预热窗口托管宿主：HwndHost 在 Visibility=Collapsed 时可能不会调用
         // BuildWindowCore，导致首次 AttachWindow 因 _hostHandle 未创建而失败
         // （IsReady=false）。这里先设为可见并等待布局完成，确保宿主就绪后再扫描。
@@ -645,9 +644,10 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             SelectedEntry = Entries.FirstOrDefault(entry => entry.IsAttached) ?? Entries[0];
         }
 
-        ShowTemporaryStatus(Entries.Count == 0
-            ? "未发现正在运行的客户端，可从顶部新建。"
-            : "客户端接入检查完成");
+        if (Entries.Count == 0)
+        {
+            ShowTemporaryStatus("未发现运行中的客户端");
+        }
         _scanTimer.Start();
         StartNativeCaptionGuard();
         StartBadgePolling();
@@ -659,6 +659,8 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
     private void Window_Closing(object? sender, CancelEventArgs e)
     {
+        StartupService.RefreshIfEnabled();
+
         if (IsJNestProtected)
         {
             // A normal or tray close cannot bypass the lock. In particular, never
@@ -670,7 +672,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         if (_clientExitInProgress || _allExitInProgress)
         {
             e.Cancel = true;
-            ShowTemporaryStatus("客户端正在退出，请稍后再关闭 JNest。");
+            ShowTemporaryStatus("正在退出客户端，请稍候");
             return;
         }
         if (ExitClosePolicy.ShouldPromptForChoice(_exitAllCompleted, _exitChoiceApproved,
@@ -730,8 +732,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
                 _exitAllCompleted = true;
                 _exitAllClients = false;
                 if (!_isClosing && !Dispatcher.HasShutdownStarted)
-                    ShowTemporaryStatus("客户端均已退出，但 JNest 自身关闭出现异常，请检查诊断日志。",
-                        TimeSpan.FromSeconds(12));
+                    ShowTemporaryStatus("关闭异常，已记录日志", TimeSpan.FromSeconds(8));
                 return;
             }
 
@@ -765,6 +766,8 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     /// </summary>
     private async Task TryScanAndAttachAsync()
     {
+        StartupService.RefreshIfEnabled();
+
         if (IsJNestProtected) return;
         // 失败后不再追加“补扫”：ScanAndAttachAsync 在 finally 中释放扫描锁，5 秒周期的
         // 扫描定时器会自然重新发现窗口状态；额外补扫在持续失败时只会让失败次数和负载翻倍。
@@ -792,7 +795,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             DiagnosticLogService.WriteErrorEvent(source, exception);
             if (!_isClosing && !Dispatcher.HasShutdownStarted)
             {
-                ShowTemporaryStatus("操作出现异常，已记录诊断日志");
+                ShowTemporaryStatus("操作异常，已记录日志");
             }
         }
         catch
@@ -806,8 +809,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         if (_settings.Save()) return true;
         // Do not rely only on the throttled SaveProblem event: every explicit
         // action must observe failure, including a second attempt within a minute.
-        ShowTemporaryStatus("设置保存失败，本次修改仅在当前运行中生效；请打开设置重试。",
-            TimeSpan.FromSeconds(10));
+        ShowTemporaryStatus("设置保存失败，请重试", TimeSpan.FromSeconds(8));
         return false;
     }
 
@@ -1059,7 +1061,6 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         }
         SelectedEntry = entry;
         AccountsList.SelectedItem = entry;
-        ShowTemporaryStatus($"已接入 {entry.DisplayName}。");
     }
 
     private async Task<ClientLaunchContext> CaptureLaunchContextAsync(ClientKind kind)
@@ -1220,7 +1221,9 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
             foreach (var discoveredCandidate in candidates)
             {
-                if (IsJNestProtected) return;
+                StartupService.RefreshIfEnabled();
+
+        if (IsJNestProtected) return;
                 var candidate = discoveredCandidate;
                 var existingEntry = Entries.FirstOrDefault(entry => entry.Handle == candidate.Handle);
                 // Current window size is not a reliable login signal after WPF
@@ -1416,7 +1419,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         launchTrace.Record("click");
         try
         {
-            ShowTemporaryStatus("正在准备微信客户端…");
+            ShowTemporaryStatus("正在启动微信…");
             await Dispatcher.Yield(DispatcherPriority.Input);
             if (_isClosing || IsJNestProtected || _allExitInProgress) return;
 
@@ -1450,13 +1453,13 @@ public partial class MainWindow : Window, INotifyPropertyChanged
                 if (selected != true)
                 {
                     launchTrace.Record("file-selection-cancelled");
-                    ShowTemporaryStatus("未选择微信客户端。");
+                    ShowTemporaryStatus("未选择微信程序");
                     return;
                 }
 
                 if (!ClientLauncher.IsAllowedWeChatExecutablePath(dialog.FileName))
                 {
-                    ShowTemporaryStatus("请选择本地微信客户端程序（Weixin.exe 或 WeChat.exe）。");
+                    ShowTemporaryStatus("请选择有效的微信程序");
                     return;
                 }
 
@@ -1494,9 +1497,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
                 _pendingLaunchContext.ExpectProcess(createdProcessId);
             }
 
-            ShowTemporaryStatus(launchResult.UsedMultiInstanceBypass
-                ? $"微信多开进程已启动（PID {launchResult.ProcessId}），正在等待窗口…"
-                : "微信已启动，正在等待新窗口…");
+            ShowTemporaryStatus("正在等待微信窗口…");
             await WaitForExpectedWindowAsync(ClientKind.WeChat);
         }
         catch (Exception exception)
@@ -1537,11 +1538,11 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             {
                 SelectedEntry = existing;
                 AccountsList.SelectedItem = existing;
-                ShowTemporaryStatus("WhatsApp 已经在管理器中。");
+                ShowTemporaryStatus("WhatsApp 已在列表中");
                 return;
             }
 
-            ShowTemporaryStatus("正在准备 WhatsApp 客户端…");
+            ShowTemporaryStatus("正在启动 WhatsApp…");
             await Dispatcher.Yield(DispatcherPriority.Input);
             if (_isClosing || IsJNestProtected || _allExitInProgress) return;
             _pendingLaunchContext = await CaptureLaunchContextAsync(ClientKind.WhatsApp);
@@ -1549,7 +1550,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             _selectNextKind = ClientKind.WhatsApp;
             await Task.Run(ClientLauncher.StartWhatsApp);
             if (_isClosing || IsJNestProtected || _allExitInProgress) return;
-            ShowTemporaryStatus("WhatsApp 已启动，正在等待窗口…");
+            ShowTemporaryStatus("正在等待 WhatsApp…");
             await WaitForExpectedWindowAsync(ClientKind.WhatsApp);
         }
         catch (Exception exception)
@@ -1601,7 +1602,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
                 _activeWeChatLaunchTrace?.Record("window-timeout");
             }
             ClearPendingLaunch(kind);
-            ShowTemporaryStatus("客户端可能仍在启动；窗口出现后会自动接入。");
+            ShowTemporaryStatus("启动较慢，稍后自动接入");
         }
     }
 
@@ -1710,8 +1711,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         if (oldIndex != insertionIndex)
         {
             Entries.Move(oldIndex, insertionIndex);
-            if (SaveAccountOrder())
-                ShowTemporaryStatus("账号顺序已保存。");
+            SaveAccountOrder();
         }
 
         if (_selectionBeforeAccountDrag is not null && Entries.Contains(_selectionBeforeAccountDrag))
@@ -1855,11 +1855,13 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
     private void ShowSelectedEntry()
     {
+        StartupService.RefreshIfEnabled();
+
         if (IsJNestProtected) return;
         var entry = SelectedEntry;
         if (entry is null)
         {
-            SetEmptyState("还没有接入客户端窗口", "点击右上角菜单中的“添加微信”或“添加 WhatsApp”，程序会自动发现并嵌入本地客户端。");
+            SetEmptyState("还没有接入客户端窗口", "点击左侧菜单（≡）中的“添加微信”或“添加 WhatsApp”，程序会自动发现并嵌入本地客户端。");
             CurrentTitleText.Text = "等待客户端";
             CurrentStatusText.Text = "尚未接入";
             CurrentStatusDot.Fill = new SolidColorBrush(Color.FromRgb(148, 163, 184));
@@ -1895,7 +1897,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             PopOutButtonText.Text = "嵌入窗口";
             PopOutButton.ToolTip = "将当前客户端重新嵌入 JNest";
             WindowHost.HideAll();
-            SetEmptyState("窗口已弹出到桌面", "点击顶部“嵌入窗口”即可把它放回JNest。");
+            SetEmptyState("窗口已弹出到桌面", "当前以独立窗口运行，可随时收回至 JNest", showReattachButton: true);
             return;
         }
 
@@ -1931,7 +1933,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
         if (!entry.IsAttached && entry.ProcessStartUtcTicks is null)
         {
-            ShowTemporaryStatus("无法确认客户端进程启动时间，请重新扫描后再接入。", TimeSpan.FromSeconds(8));
+            ShowTemporaryStatus("进程异常，请重新扫描", TimeSpan.FromSeconds(6));
             return;
         }
 
@@ -1945,14 +1947,12 @@ public partial class MainWindow : Window, INotifyPropertyChanged
                 _dismissedWindowHandles.Remove(entry.Handle);
                 entry.IsManuallyDetached = false;
                 entry.Status = "弹出失败";
-                ShowTemporaryStatus("微信窗口未能安全弹出，请重试或退出 JNest 并保留微信运行。",
-                    TimeSpan.FromSeconds(12));
+                ShowTemporaryStatus("弹出失败，请重试", TimeSpan.FromSeconds(8));
                 return;
             }
             entry.IsAttached = false;
             entry.Status = "独立窗口";
             DiagnosticLogService.WriteAccountEvent(entry, "manual-detach");
-            ShowTemporaryStatus($"{entry.DisplayName} 已弹出到桌面。");
         }
         else
         {
@@ -1967,10 +1967,11 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             DiagnosticLogService.WriteAccountEvent(
                 entry,
                 attached ? "manual-attach" : "manual-attach-failed");
-            ShowTemporaryStatus(entry.IsAttached
-                ? attached ? $"{entry.DisplayName} 已重新嵌入。" : "接入状态异常，请弹出重试。"
-                : "窗口接入失败，JNest会继续后台重试，也可使用“全部接入”。",
-                attached ? TimeSpan.FromSeconds(3) : TimeSpan.FromSeconds(12));
+            if (!attached)
+            {
+                ShowTemporaryStatus(entry.IsAttached ? "接入异常，请重试" : "接入失败，请重试",
+                    TimeSpan.FromSeconds(8));
+            }
         }
 
         UpdateWindowCount();
@@ -1990,7 +1991,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         {
             ReconnectDiagnostics.Start();
             ReconnectDiagnostics.Write($"reconnect click foreground=0x{NativeMethods.GetForegroundWindow().ToInt64():X} selected=0x{SelectedEntry?.Handle.ToInt64() ?? 0:X}");
-            ShowTemporaryStatus("正在接入容器外的客户端窗口…");
+            ShowTemporaryStatus("正在全部接入…");
             await _scanLock.WaitAsync();
             int attachedCount;
             try
@@ -2005,9 +2006,14 @@ public partial class MainWindow : Window, INotifyPropertyChanged
                 _scanLock.Release();
             }
             if (_isClosing || IsJNestProtected) return;
-            ShowTemporaryStatus(attachedCount > 0
-                ? "接入检查完成"
-                : "未发现可接入的客户端窗口");
+            if (attachedCount == 0)
+            {
+                ShowTemporaryStatus("未发现可接入的窗口");
+            }
+            else
+            {
+                ClearTemporaryStatus();
+            }
         }
         catch (Exception exception)
         {
@@ -2024,7 +2030,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
         try
         {
-            ShowTemporaryStatus("正在扫描本地客户端…");
+            ShowTemporaryStatus("正在扫描客户端…");
             await _scanLock.WaitAsync();
             (int DiscoveredCount, int NewCount) result;
             try
@@ -2037,9 +2043,14 @@ public partial class MainWindow : Window, INotifyPropertyChanged
                 _scanLock.Release();
             }
             if (_isClosing || IsJNestProtected) return;
-            ShowTemporaryStatus(result.DiscoveredCount > 0
-                ? $"扫描完成，发现 {result.DiscoveredCount} 个客户端（新增 {result.NewCount} 个）"
-                : "未发现正在运行的客户端窗口");
+            if (result.DiscoveredCount == 0)
+            {
+                ShowTemporaryStatus("未发现运行中的客户端");
+            }
+            else
+            {
+                ClearTemporaryStatus();
+            }
         }
         catch (Exception exception)
         {
@@ -2274,13 +2285,17 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         }
     }
 
-    private void SetEmptyState(string title, string description)
+    private void SetEmptyState(
+        string title,
+        string description,
+        bool showReattachButton = false)
     {
         _renderRefreshGeneration++;
         WindowHost.HideAll();
         WindowHost.Visibility = Visibility.Collapsed;
         EmptyStateTitle.Text = title;
         EmptyStateDescription.Text = description;
+        ReattachEmptyStateButton.Visibility = showReattachButton ? Visibility.Visible : Visibility.Collapsed;
         EmptyState.Visibility = Visibility.Visible;
         SyncCaptionOverlay();
     }
@@ -2901,10 +2916,8 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             CurrentTitleText.Text = entry.DisplayName;
         }
 
-        if (saved)
-            ShowTemporaryStatus($"账号名称已更新为“{entry.DisplayName}”。");
-        else
-            ShowTemporaryStatus("账号名称仅在本次运行中生效，尚未保存；请打开设置重试。", TimeSpan.FromSeconds(10));
+        if (!saved)
+            ShowTemporaryStatus("名称保存失败，请重试", TimeSpan.FromSeconds(8));
     }
 
     private bool _clientExitInProgress;
@@ -2940,7 +2953,6 @@ public partial class MainWindow : Window, INotifyPropertyChanged
                 _removedDetachedProcesses.Add((entry.ProcessId, start));
             _dismissedWindowHandles.Add(entry.Handle);
             RemoveEntry(entry);
-            ShowTemporaryStatus($"已从 JNest 列表移除 {entry.DisplayName}，客户端继续独立运行。");
             return;
         }
 
@@ -2963,21 +2975,20 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         if (!expectedStart.HasValue || !WindowBelongsToProcess(handle, pid)
             || TryGetProcessStartUtcTicks(pid) != expectedStart)
         {
-            ShowTemporaryStatus("进程身份已变化或无法验证，取消退出以避免误关其他客户端。",
-                TimeSpan.FromSeconds(8));
+            ShowTemporaryStatus("进程已变化，取消退出", TimeSpan.FromSeconds(6));
             return;
         }
 
         _clientExitInProgress = true;
         _exitingClientProcessId = pid;
-        ShowTemporaryStatus($"正在退出 {entry.DisplayName}…", TimeSpan.FromHours(1));
+        ShowTemporaryStatus("正在退出客户端…", TimeSpan.FromHours(1));
         try
         {
             using var process = Process.GetProcessById(pid);
             if (process.HasExited || process.StartTime.ToUniversalTime().Ticks != expectedStart.Value
                 || !WindowBelongsToProcess(handle, pid))
             {
-                ShowTemporaryStatus("客户端进程已变化，取消退出。", TimeSpan.FromSeconds(8));
+                ShowTemporaryStatus("进程已变化，取消退出", TimeSpan.FromSeconds(6));
                 return;
             }
 
@@ -3002,28 +3013,24 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
             if (!result.Confirmed)
             {
-                ShowTemporaryStatus($"{ExitResultPresentation.Status(result)}，账号状态将由自动扫描继续核对。",
-                    TimeSpan.FromSeconds(8));
+                ShowTemporaryStatus("退出未完成，请重试", TimeSpan.FromSeconds(6));
                 return;
             }
 
             foreach (var associated in Entries.Where(other => other.ProcessId == pid).ToArray())
                 RemoveEntry(associated);
-            ShowTemporaryStatus(result.KillRequested
-                ? $"客户端未能正常关闭，已强制退出 {entry.DisplayName}。"
-                : $"已退出 {entry.DisplayName}。");
+            ClearTemporaryStatus();
         }
         catch (Exception exception) when (exception is InvalidOperationException
             or System.ComponentModel.Win32Exception or System.UnauthorizedAccessException)
         {
             ReconnectDiagnostics.Write($"sidebar exit failed pid={pid} error={exception.GetType().Name}");
-            ShowTemporaryStatus("无法结束该客户端进程，已保留列表项；请检查权限。",
-                TimeSpan.FromSeconds(10));
+            ShowTemporaryStatus("退出失败，请检查权限", TimeSpan.FromSeconds(8));
         }
         catch (Exception exception)
         {
             ReportBackgroundFailure(nameof(CloseEntry_Click), exception);
-            ShowTemporaryStatus("客户端退出过程中发生异常，已记录诊断日志。", TimeSpan.FromSeconds(8));
+            ShowTemporaryStatus("退出异常，已记录日志", TimeSpan.FromSeconds(6));
         }
         finally
         {
@@ -3063,6 +3070,8 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
         // The in-window lock surface is fixed in place. Leave window-control
         // buttons interactive, but block dragging/double-click resizing.
+        StartupService.RefreshIfEnabled();
+
         if (IsJNestProtected)
         {
             e.Handled = true;

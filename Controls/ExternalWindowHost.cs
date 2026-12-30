@@ -49,11 +49,7 @@ public sealed class ExternalWindowHost : HwndHost
     private readonly ConcurrentDictionary<IntPtr, (int X, int Y)> _lastChildScreenPos = [];
     private readonly ConcurrentDictionary<IntPtr, byte> _centeredPopups = [];
     private int _trailingTimerQueued;
-    private long _lastChildControlSyncTicks;
 
-    public event Action? ChildRequestedMinimize;
-    public event Action? ChildRequestedMaximizeToggle;
-    public event Action? ChildRequestedClose;
     public event Action? ChildRequestedDragMove;
 
     private static bool TryEnableDwmNcDisabled(IntPtr hwnd, bool disable)
@@ -97,48 +93,6 @@ public sealed class ExternalWindowHost : HwndHost
         {
             // Ignore shutdown races.
         }
-    }
-
-    private bool HandleChildTitleBarControlAction(IntPtr handle)
-    {
-        if (handle == IntPtr.Zero || handle != _currentHandle
-            || _ownerMinimized || _modalDialogSuppressionCount != 0
-            || !_hostedWindows.TryGetValue(handle, out var state) || !state.IsChildHosted
-            || !NativeMethods.IsWindow(handle))
-            return false;
-
-        var now = Environment.TickCount64;
-        if (NativeMethods.IsIconic(handle))
-        {
-            NativeMethods.ShowWindowAsync(handle, NativeMethods.SW_RESTORE);
-            if (now - _lastChildControlSyncTicks >= 350)
-            {
-                _lastChildControlSyncTicks = now;
-                ChildRequestedMinimize?.Invoke();
-            }
-            return true;
-        }
-        if (NativeMethods.IsZoomed(handle))
-        {
-            NativeMethods.ShowWindowAsync(handle, NativeMethods.SW_RESTORE);
-            if (now - _lastChildControlSyncTicks >= 350)
-            {
-                _lastChildControlSyncTicks = now;
-                ChildRequestedMaximizeToggle?.Invoke();
-            }
-            return true;
-        }
-        if (!NativeMethods.IsWindowVisible(handle))
-        {
-            NativeMethods.ShowWindowAsync(handle, NativeMethods.SW_SHOW);
-            if (now - _lastChildControlSyncTicks >= 350)
-            {
-                _lastChildControlSyncTicks = now;
-                ChildRequestedClose?.Invoke();
-            }
-            return true;
-        }
-        return false;
     }
 
     public void NotifyOwnerActivationChanged(bool active)
@@ -1318,12 +1272,24 @@ public sealed class ExternalWindowHost : HwndHost
             {
                 NativeMethods.SetParent(handle, _hostHandle);
             }
-            if (HandleChildTitleBarControlAction(handle))
+            // CaptionOverlayWindow handles all top-right Minimize / Maximize / Close / Pin
+            // clicks directly. Never let passive child state changes (IsIconic / IsZoomed /
+            // !IsWindowVisible during re-attach, login-card close, or tray clicks) minimize
+            // or hide JNest to tray.
+            if (NativeMethods.IsIconic(handle) || NativeMethods.IsZoomed(handle))
             {
-                return;
+                NativeMethods.ShowWindowAsync(handle, NativeMethods.SW_RESTORE);
             }
             if (!NativeMethods.IsWindowVisible(handle))
+            {
+                // Let centered login cards close/exit naturally when the user clicks
+                // their own X button instead of forcing SW_SHOW (white flash).
+                if (state.CenterInHost)
+                {
+                    return;
+                }
                 NativeMethods.ShowWindowAsync(handle, NativeMethods.SW_SHOW);
+            }
             // Only re-issue SetWindowPos when the child actually drifted from the host
             // container, and NEVER spam WM_ACTIVATE every second (which resets WebView2 /
             // WhatsApp keyboard focus out of input boxes).
@@ -1608,13 +1574,6 @@ public sealed class ExternalWindowHost : HwndHost
             if (objectId == NativeMethods.OBJID_WINDOW && childId == NativeMethods.CHILDID_SELF)
             {
                 _centeredPopups.TryRemove(window, out _);
-                if (window == _currentHandle
-                    && _hostedWindows.TryGetValue(window, out var hiddenState) && hiddenState.IsChildHosted
-                    && !Dispatcher.HasShutdownStarted && !Dispatcher.HasShutdownFinished)
-                {
-                    _ = Dispatcher.BeginInvoke(DispatcherPriority.Send,
-                        new Action(() => HandleChildTitleBarControlAction(window)));
-                }
             }
             return;
         }

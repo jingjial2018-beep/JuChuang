@@ -450,10 +450,10 @@ public partial class MainWindow
         var doNotDisturb = _settings.IsDoNotDisturbActive(TimeOnly.FromDateTime(DateTime.Now));
         if (notifyActivity)
         {
-            ShowTemporaryStatus(
-                IsJNestProtected ? "收到新消息。" : $"{entry.DisplayName} 收到新消息。",
-                TimeSpan.FromSeconds(5),
-                entry);
+            // Keep internal attention tracking for notification/probe diagnostics without
+            // flashing the bottom-left status card (badges + taskbar + Toast already notify).
+            _pendingStatusText = IsJNestProtected ? "收到新消息" : $"{entry.DisplayName} 收到新消息";
+            _pendingMessageEntry = entry;
             if (!doNotDisturb && _settings.EnableNotificationSound)
                 SystemSounds.Exclamation.Play();
         }
