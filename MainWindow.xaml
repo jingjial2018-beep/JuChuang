@@ -592,7 +592,7 @@
                                        Margin="0,8,0,0" FontSize="12" Foreground="{StaticResource SecondaryTextBrush}"
                                        TextWrapping="Wrap" TextAlignment="Center" LineHeight="20" />
                             <Button x:Name="ReattachEmptyStateButton" Content="重新嵌入窗口"
-                                    Visibility="Collapsed" Click="PopOut_Click"
+                                    Visibility="Collapsed" Click="PopOutButton_Click"
                                     Margin="0,18,0,0" Padding="20,8" MinWidth="132"
                                     HorizontalAlignment="Center" Cursor="Hand"
                                     FontSize="13" FontWeight="Medium" Foreground="White"
