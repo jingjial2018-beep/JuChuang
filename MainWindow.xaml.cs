@@ -646,7 +646,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         }
 
         ShowTemporaryStatus(Entries.Count == 0
-            ? "未发现正在运行的客户端，可从顶部新建。"
+            ? "未发现正在运行的客户端，可从左上角菜单新建。"
             : "客户端接入检查完成");
         _scanTimer.Start();
         StartNativeCaptionGuard();
@@ -1905,10 +1905,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             PopOutButtonText.Text = "嵌入窗口";
             PopOutButton.ToolTip = "将当前客户端重新嵌入 JNest";
             WindowHost.HideAll();
-            SetEmptyState(
-                $"{entry.DisplayName} 正在独立运行",
-                "随时可收回至 JNest",
-                detachedEntry: entry);
+            SetEmptyState("窗口已弹出到桌面", string.Empty, showReattachButton: true);
             return;
         }
 
@@ -2290,59 +2287,19 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     private void SetEmptyState(
         string title,
         string description,
-        ClientWindowEntry? detachedEntry = null)
+        bool showReattachButton = false)
     {
         _renderRefreshGeneration++;
         WindowHost.HideAll();
         WindowHost.Visibility = Visibility.Collapsed;
         EmptyStateTitle.Text = title;
         EmptyStateDescription.Text = description;
-
-        if (detachedEntry is not null)
-        {
-            EmptyStateBrandBadge.Visibility = Visibility.Collapsed;
-            EmptyStateAccountBadge.Visibility = Visibility.Visible;
-            DetachedActionPanel.Visibility = Visibility.Visible;
-            try
-            {
-                var uri = detachedEntry.HasAvatar && !string.IsNullOrWhiteSpace(detachedEntry.AvatarPath)
-                    ? new Uri(detachedEntry.AvatarPath, UriKind.Absolute)
-                    : new Uri(detachedEntry.Kind == ClientKind.WhatsApp
-                        ? "pack://application:,,,/JNest;component/Assets/whatsapp-icon.png"
-                        : "pack://application:,,,/JNest;component/Assets/wechat-icon.jpg", UriKind.Absolute);
-                var bmp = new System.Windows.Media.Imaging.BitmapImage();
-                bmp.BeginInit();
-                bmp.CacheOption = System.Windows.Media.Imaging.BitmapCacheOption.OnLoad;
-                bmp.UriSource = uri;
-                bmp.EndInit();
-                bmp.Freeze();
-                EmptyStateAvatarBrush.ImageSource = bmp;
-            }
-            catch
-            {
-                EmptyStateAccountBadge.Visibility = Visibility.Collapsed;
-                EmptyStateBrandBadge.Visibility = Visibility.Visible;
-            }
-        }
-        else
-        {
-            EmptyStateAccountBadge.Visibility = Visibility.Collapsed;
-            EmptyStateBrandBadge.Visibility = Visibility.Visible;
-            DetachedActionPanel.Visibility = Visibility.Collapsed;
-        }
-
+        EmptyStateDescription.Visibility = showReattachButton ? Visibility.Collapsed : Visibility.Visible;
+        DetachedDescriptionRich.Visibility = showReattachButton ? Visibility.Visible : Visibility.Collapsed;
+        ReattachEmptyStateButton.Visibility = showReattachButton ? Visibility.Visible : Visibility.Collapsed;
+        DetachedFooterHint.Visibility = showReattachButton ? Visibility.Visible : Visibility.Collapsed;
         EmptyState.Visibility = Visibility.Visible;
         SyncCaptionOverlay();
-    }
-
-    private void BringDetachedWindowToFront_Click(object sender, RoutedEventArgs e)
-    {
-        var entry = SelectedEntry;
-        if (entry is null || entry.IsAttached || entry.Handle == IntPtr.Zero || !NativeMethods.IsWindow(entry.Handle))
-            return;
-        if (NativeMethods.IsIconic(entry.Handle))
-            NativeMethods.ShowWindowAsync(entry.Handle, NativeMethods.SW_RESTORE);
-        NativeMethods.SetForegroundWindow(entry.Handle);
     }
 
     private void QueueHostedWindowRefresh(ClientWindowEntry entry, bool showVerified = false)
