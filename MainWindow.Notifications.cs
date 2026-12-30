@@ -450,10 +450,6 @@ public partial class MainWindow
         var doNotDisturb = _settings.IsDoNotDisturbActive(TimeOnly.FromDateTime(DateTime.Now));
         if (notifyActivity)
         {
-            ShowTemporaryStatus(
-                IsJNestProtected ? "收到新消息。" : $"{entry.DisplayName} 收到新消息。",
-                TimeSpan.FromSeconds(5),
-                entry);
             if (!doNotDisturb && _settings.EnableNotificationSound)
                 SystemSounds.Exclamation.Play();
         }

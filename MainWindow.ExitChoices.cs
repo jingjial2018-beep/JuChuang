@@ -60,7 +60,7 @@ public partial class MainWindow
         {
             DiagnosticLogService.WriteErrorEvent("shutdown-choice", exception);
             if (!Dispatcher.HasShutdownStarted)
-                ShowTemporaryStatus("退出操作未完成，请重试。");
+                ShowTemporaryStatus("退出未完成，请重试");
         }
         finally
         {
@@ -258,7 +258,7 @@ public partial class MainWindow
                 && e.ProcessId > 0)
             .GroupBy(e => e.ProcessId).ToArray();
         var targets = groups.Select(group => group.First()).ToArray();
-        ShowTemporaryStatus($"正在退出 {targets.Length} 个客户端进程…", TimeSpan.FromHours(1));
+        ShowTemporaryStatus("正在退出客户端…", TimeSpan.FromHours(1));
         var validated = new List<(Process Process, IntPtr Handle)>();
         try
         {
