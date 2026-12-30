@@ -578,56 +578,19 @@
                                 </Button>
                             </StackPanel>
                         </Grid>
-                        <StackPanel Width="420" HorizontalAlignment="Center" VerticalAlignment="Center">
-                            <!-- Pure white elevated squircle icon with two-tone blue pop-out glyph -->
-                            <Border Width="64" Height="64" Background="#FFFFFF" BorderBrush="#EEF2F6" BorderThickness="1"
-                                    CornerRadius="16" HorizontalAlignment="Center">
-                                <Border.Effect>
-                                    <DropShadowEffect BlurRadius="18" ShadowDepth="4" Direction="270"
-                                                      Opacity="0.07" Color="#1E293B" />
-                                </Border.Effect>
-                                <Grid Width="26" Height="26" HorizontalAlignment="Center" VerticalAlignment="Center">
-                                    <!-- Subtle inner blue frame -->
-                                    <Path Width="26" Height="26" Stretch="None" Stroke="#93C5FD"
-                                          StrokeThickness="1.5" StrokeLineJoin="Round"
-                                          Data="M 7.5,11.5 H 14.5 Q 15.5,11.5 15.5,12.5 V 17.5 Q 15.5,18.5 14.5,18.5 H 7.5 Q 6.5,18.5 6.5,17.5 V 12.5 Q 6.5,11.5 7.5,11.5 Z" />
-                                    <!-- Crisp outer window + top-right pop-out arrow -->
-                                    <Path Width="26" Height="26" Stretch="None" Stroke="#2573EC"
-                                          StrokeThickness="1.9" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
-                                          StrokeLineJoin="Round"
-                                          Data="M 15.5,4 H 21.5 V 10 M 21.5,4 L 13,12.5 M 18.5,13 V 19.5 Q 18.5,22 16,22 H 6 Q 3.5,22 3.5,19.5 V 9.5 Q 3.5,7 6,7 H 12.5" />
-                                </Grid>
-                            </Border>
-
-                            <TextBlock x:Name="EmptyStateTitle" Text="还没有接入客户端窗口" Margin="0,20,0,0"
-                                       FontSize="18" FontWeight="Bold" Foreground="#1D2939"
+                        <StackPanel Width="440" HorizontalAlignment="Center" VerticalAlignment="Center">
+                            <TextBlock x:Name="EmptyStateTitle" Text="还没有接入客户端窗口"
+                                       FontSize="20" FontWeight="SemiBold" Foreground="#111827"
                                        TextAlignment="Center" TextTrimming="CharacterEllipsis" />
 
-                            <!-- Generic description (non-detached states) -->
                             <TextBlock x:Name="EmptyStateDescription"
                                        Text="点击左侧菜单（≡）中的“添加微信”或“添加 WhatsApp”，程序会自动发现并嵌入本地客户端。"
-                                       Margin="0,10,0,0" FontSize="13" Foreground="#667085"
+                                       Margin="0,10,0,0" FontSize="13.5" Foreground="#667085"
                                        TextWrapping="Wrap" TextAlignment="Center" LineHeight="22" />
-
-                            <!-- Rich two-line description with inline [≡] badge (detached state) -->
-                            <TextBlock x:Name="DetachedDescriptionRich" Visibility="Collapsed"
-                                       Margin="0,10,0,0" FontSize="13" Foreground="#667085"
-                                       TextWrapping="Wrap" TextAlignment="Center" LineHeight="24">
-                                <Run Text="点击下方按钮，或在左侧菜单 " />
-                                <InlineUIContainer BaselineAlignment="Center">
-                                    <Border Background="#F1F5F9" BorderBrush="#E2E8F0" BorderThickness="1"
-                                            CornerRadius="4" Padding="5,1" Margin="1,0">
-                                        <TextBlock Text="≡" FontSize="11" FontWeight="SemiBold" Foreground="#475467" />
-                                    </Border>
-                                </InlineUIContainer>
-                                <Run Text=" 中选择「嵌入窗口」，" />
-                                <LineBreak />
-                                <Run Text="即可把这个账号放回 JNest。" />
-                            </TextBlock>
 
                             <Button x:Name="ReattachEmptyStateButton" Content="重新嵌入窗口" Click="PopOutButton_Click"
                                     Visibility="Collapsed" HorizontalAlignment="Center"
-                                    Margin="0,22,0,0" Width="160" Height="38" Cursor="Hand"
+                                    Margin="0,26,0,0" Width="156" Height="38" Cursor="Hand"
                                     FontSize="13.5" FontWeight="SemiBold" Foreground="#FFFFFF"
                                     Background="#2573EC" BorderThickness="0"
                                     Focusable="False" FocusVisualStyle="{x:Null}">
@@ -652,11 +615,6 @@
                                     </ControlTemplate>
                                 </Button.Template>
                             </Button>
-
-                            <TextBlock x:Name="DetachedFooterHint" Visibility="Collapsed"
-                                       Text="弹出期间消息提醒不受影响"
-                                       Margin="0,14,0,0" FontSize="12" Foreground="#98A2B3"
-                                       TextAlignment="Center" />
                         </StackPanel>
                     </Grid>
                 </Grid>

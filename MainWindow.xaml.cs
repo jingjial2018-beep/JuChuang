@@ -1905,7 +1905,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             PopOutButtonText.Text = "嵌入窗口";
             PopOutButton.ToolTip = "将当前客户端重新嵌入 JNest";
             WindowHost.HideAll();
-            SetEmptyState("窗口已弹出到桌面", string.Empty, showReattachButton: true);
+            SetEmptyState("窗口已弹出到桌面", "当前以独立窗口运行，可随时收回至 JNest", showReattachButton: true);
             return;
         }
 
@@ -2294,10 +2294,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         WindowHost.Visibility = Visibility.Collapsed;
         EmptyStateTitle.Text = title;
         EmptyStateDescription.Text = description;
-        EmptyStateDescription.Visibility = showReattachButton ? Visibility.Collapsed : Visibility.Visible;
-        DetachedDescriptionRich.Visibility = showReattachButton ? Visibility.Visible : Visibility.Collapsed;
         ReattachEmptyStateButton.Visibility = showReattachButton ? Visibility.Visible : Visibility.Collapsed;
-        DetachedFooterHint.Visibility = showReattachButton ? Visibility.Visible : Visibility.Collapsed;
         EmptyState.Visibility = Visibility.Visible;
         SyncCaptionOverlay();
     }
