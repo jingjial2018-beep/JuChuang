@@ -595,12 +595,12 @@ internal static class Program
             root.Measure(new Size(window.Width, window.Height));
             root.Arrange(new Rect(0, 0, window.Width, window.Height));
             var outerRatio = window.Width / window.Height;
-            Assert(window.Width == 1190 && window.Height == 765,
-                $"main window dimensions are {window.Width}x{window.Height}, expected 1190x765 DIP");
-            Assert(Math.Abs(outerRatio - (1190.0 / 765.0)) < 0.001,
-                $"main window ratio is {outerRatio:F4}, expected 1.5556");
+            Assert(window.Width == 1190 && window.Height == 745,
+                $"main window dimensions are {window.Width}x{window.Height}, expected 1190x745 DIP");
+            Assert(Math.Abs(outerRatio - (1190.0 / 745.0)) < 0.001,
+                $"main window ratio is {outerRatio:F4}, expected 1.5973");
             var clientRatio = client.ActualWidth / client.ActualHeight;
-            Assert(clientRatio is > 1.22 and < 1.32,
+            Assert(clientRatio is > 1.25 and < 1.35,
                 $"native client ratio is {clientRatio:F4}; the outer frame did not preserve its workspace bounds");
             Assert(sidebar.Width.Value == 220, "the account sidebar lost its readable width");
         }
@@ -618,9 +618,9 @@ internal static class Program
             Call(window, "SidebarToggle_Click", window, new RoutedEventArgs());
             Assert(sidebar.Width.Value == 64, "sidebar did not collapse to the 64 DIP rail");
             // Collapsing 220 -> 64 narrows the outer frame by 156 DIP (1190 -> 1034)
-            // so the hosted WeChat width stays unchanged at 970x765.
+            // so the hosted WeChat width stays unchanged at 970x745.
             Assert(window.Width == 1034,
-                $"collapsed frame width is {window.Width}, expected 1034 DIP (client 970x765 preserved)");
+                $"collapsed frame width is {window.Width}, expected 1034 DIP (client 970x745 preserved)");
             Call(window, "SidebarToggle_Click", window, new RoutedEventArgs());
             Assert(sidebar.Width.Value == 220, "sidebar did not expand back to 220 DIP");
             Assert(window.Width == 1190,
