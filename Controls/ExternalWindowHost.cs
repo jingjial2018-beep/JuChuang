@@ -27,8 +27,9 @@ public sealed class ExternalWindowHost : HwndHost
     private readonly DispatcherTimer _locationTrailingTimer;
     private int _ownerDpiChangeGeneration;
     private static readonly bool ExperimentalDpiRecalibration =
-        string.Equals(Environment.GetEnvironmentVariable("JNEST_EXPERIMENTAL_DPI_RECALIBRATION"),
-            "1", StringComparison.Ordinal);
+        !string.Equals(Environment.GetEnvironmentVariable("JNEST_EXPERIMENTAL_DPI_RECALIBRATION"),
+            "0", StringComparison.Ordinal);
+    private uint _lastOwnerDpi;
     private readonly DispatcherTimer _windowLockTimer;
     private readonly NativeMethods.WinEventDelegate _winEventCallback;
     private IntPtr _hostHandle;
@@ -170,33 +171,60 @@ public sealed class ExternalWindowHost : HwndHost
             if (generation != _ownerDpiChangeGeneration || _hostHandle == IntPtr.Zero) return;
             RecordDpiGeometry("700ms");
             if (!ExperimentalDpiRecalibration || _ownerMinimized
-                || _modalDialogSuppressionCount != 0
-                || _currentHandle == IntPtr.Zero
-                || !_hostedWindows.TryGetValue(_currentHandle, out var state)
-                || state.CenterInHost || !NativeMethods.IsWindow(_currentHandle))
+                || _modalDialogSuppressionCount != 0)
                 return;
 
-            // Experimental opt-in only: remeasure the *selected* native window.
-            // Never mutate the original Rect used to restore a popped-out client,
-            // or the geometry of an off-screen parked background window.
-            var hwnd = _currentHandle;
-            if (!NativeMethods.GetWindowRect(hwnd, out var first)
-                || !NativeMethods.TryGetExtendedFrameBounds(hwnd, out var firstFrame))
-                return;
-            await Task.Delay(120);
-            if (generation != _ownerDpiChangeGeneration || _hostHandle == IntPtr.Zero
-                || _ownerMinimized || _modalDialogSuppressionCount != 0
-                || _currentHandle != hwnd || !_hostedWindows.TryGetValue(hwnd, out state)
-                || !NativeMethods.GetWindowRect(hwnd, out var second)
-                || !NativeMethods.TryGetExtendedFrameBounds(hwnd, out var secondFrame))
-                return;
-            if (!SameSize(first, second) || !SameSize(firstFrame, secondFrame)) return;
-            var measured = CalculateHostInsets(hwnd, second);
-            if (measured == state.Insets) return;
-            _hostedWindows[hwnd] = state with { Insets = measured };
-            ResizeCurrentWindow();
-            DiagnosticLogService.WriteActivityEvent(
-                $"host-dpi-opt-in-recalibrated target={targetDpi} previous={state.Insets} measured={measured}");
+            // Recalibrate all hosted windows on runtime DPI change (T11): scale CenterInHost
+            // rects proportionally, clear cached overlay clip keys, and remeasure insets.
+            var previousDpi = _lastOwnerDpi;
+            _lastOwnerDpi = targetDpi;
+            var scaleRatio = (previousDpi > 0 && targetDpi > 0 && previousDpi != targetDpi)
+                ? (double)targetDpi / previousDpi
+                : 1.0;
+
+            foreach (var pair in _hostedWindows.ToArray())
+            {
+                var h = pair.Key;
+                var st = pair.Value;
+                if (!NativeMethods.IsWindow(h)) continue;
+                var updated = st;
+                if (st.CenterInHost && Math.Abs(scaleRatio - 1.0) > 0.01)
+                {
+                    var scaledW = Math.Max(200, (int)Math.Round(st.Rect.Width * scaleRatio));
+                    var scaledH = Math.Max(200, (int)Math.Round(st.Rect.Height * scaleRatio));
+                    updated = updated with
+                    {
+                        Rect = new NativeMethods.RECT
+                        {
+                            Left = st.Rect.Left,
+                            Top = st.Rect.Top,
+                            Right = st.Rect.Left + scaledW,
+                            Bottom = st.Rect.Top + scaledH
+                        }
+                    };
+                }
+                if (!st.IsChildHosted && h == _currentHandle
+                    && NativeMethods.GetWindowRect(h, out var rect))
+                {
+                    var measured = CalculateHostInsets(h, rect);
+                    if (measured != updated.Insets)
+                    {
+                        updated = updated with { Insets = measured };
+                    }
+                }
+                if (!updated.Equals(st))
+                {
+                    _hostedWindows[h] = updated;
+                }
+            }
+
+            _lastClientClipKey = default;
+            if (_currentHandle != IntPtr.Zero && NativeMethods.IsWindow(_currentHandle))
+            {
+                ResizeCurrentWindow();
+                DiagnosticLogService.WriteActivityEvent(
+                    $"host-dpi-recalibrated target={targetDpi} prev={previousDpi} count={_hostedWindows.Count}");
+            }
         }
         catch (Exception error)
         {
@@ -464,6 +492,9 @@ public sealed class ExternalWindowHost : HwndHost
         {
             return false;
         }
+        // Check hung state BEFORE mutating _currentHandle or parking the currently
+        // active window so a hung target never blanks out the healthy window (T12).
+        if (IsClientHung(handle, "show")) return false;
 
         if (_holePunchOwnerTarget != IntPtr.Zero && _holePunchOwnerTarget != handle)
         {
@@ -475,7 +506,6 @@ public sealed class ExternalWindowHost : HwndHost
 
         var previousCurrent = _currentHandle;
         _currentHandle = handle;
-        if (IsClientHung(handle, "show")) return false;
         if (_hostedWindows.TryGetValue(handle, out var showState) && showState.IsChildHosted)
         {
             RestoreSolidShell();
@@ -1941,7 +1971,18 @@ public sealed class ExternalWindowHost : HwndHost
         var ins = MeasureChildNcInsets(handle);
         var expectedW = Math.Max(1, hostRect.Width + ins.Left + ins.Right);
         var expectedH = Math.Max(1, hostRect.Height + ins.Top + ins.Bottom);
-        return Math.Abs(childRect.Width - expectedW) > 2 || Math.Abs(childRect.Height - expectedH) > 2;
+        if (Math.Abs(childRect.Width - expectedW) > 2 || Math.Abs(childRect.Height - expectedH) > 2)
+            return true;
+        // Also verify child origin matches host screen origin minus insets (T12).
+        var origin = new NativeMethods.POINT { X = 0, Y = 0 };
+        if (NativeMethods.ClientToScreen(_hostHandle, ref origin))
+        {
+            var expectedLeft = origin.X - ins.Left;
+            var expectedTop = origin.Y - ins.Top;
+            if (Math.Abs(childRect.Left - expectedLeft) > 2 || Math.Abs(childRect.Top - expectedTop) > 2)
+                return true;
+        }
+        return false;
     }
 
     private void TryCenterClientPopup(IntPtr popup)

@@ -294,8 +294,8 @@ public partial class MainWindow
             var exitTask = ExitBatchService.RunAsync(
                 validated.Select(target =>
                     (IExitProcessTarget)new SystemExitProcessTarget(target.Process, target.Handle)).ToArray(),
-                TimeSpan.FromMilliseconds(2500),
-                TimeSpan.FromSeconds(3));
+                TimeSpan.FromMilliseconds(5000),
+                TimeSpan.FromSeconds(4));
             // Every client receives WM_CLOSE before the shared grace window. A client
             // still alive afterwards is revalidated by PID/start time/HWND before Kill.
             // Reconcile against the original Process wrappers; never infer exit from a

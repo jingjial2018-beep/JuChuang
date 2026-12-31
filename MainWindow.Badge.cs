@@ -17,7 +17,19 @@ public partial class MainWindow
     private static readonly TimeSpan BadgePollInterval = TimeSpan.FromMilliseconds(4000);
     private static readonly TimeSpan BadgeConfirmationDelay = TimeSpan.FromMilliseconds(450);
     private static readonly TimeSpan BadgeConfirmationMinGap = TimeSpan.FromMilliseconds(180);
-    private static readonly TimeSpan BadgeConfirmationWindow = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan BadgeConfirmationWindow = TimeSpan.FromSeconds(10);
+
+    private void ResetAccountBadgeAndNotificationState(ClientWindowEntry entry)
+    {
+        _badgeStableState.Remove(entry);
+        _queuedImmediateBadgeScans.Remove(entry);
+        _pendingBadgeRechecks.Remove(entry);
+        _recentBadgeScans.Remove(entry);
+        entry.AlertDisplayMode = AlertDisplayMode.None;
+        entry.MessageAlertCount = 0;
+        DismissAccountToast(entry);
+        UpdateTaskbarUnreadOverlay();
+    }
 
     private DispatcherTimer? _badgePollTimer;
     private readonly BadgeDetector _badgeDetector = new();

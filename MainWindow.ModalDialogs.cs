@@ -62,6 +62,14 @@ public partial class MainWindow
     private void ShowHostedModalDialog(Window dialog)
     {
         WindowHost.SuspendOverlayZOrder();
+        // If MainWindow is pinned (Topmost), temporarily demote it while the modal is open
+        // so the modal is neither dragged into system-wide HWND_TOPMOST nor hidden behind
+        // its own topmost owner (T18).
+        var wasTopmost = Topmost;
+        if (wasTopmost)
+        {
+            Topmost = false;
+        }
         var guardPushed = false;
         try
         {
@@ -146,6 +154,10 @@ public partial class MainWindow
             if (guardPushed)
             {
                 EndModalInputGuard(dialog);
+            }
+            if (wasTopmost && !_isClosing)
+            {
+                Topmost = true;
             }
             WindowHost.ResumeOverlayZOrder();
             WindowHost.EnsureShellAboveClient();

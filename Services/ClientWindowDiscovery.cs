@@ -365,8 +365,8 @@ public static class ClientWindowDiscovery
     {
         if (string.IsNullOrWhiteSpace(processName)) return false;
         var normalized = processName.Trim().ToLowerInvariant();
-        return normalized is "whatsapp" or "whatsapp.root" or "whatsapp.native"
-            || normalized.StartsWith("whatsapp.", StringComparison.Ordinal);
+        // Explicit WhatsApp Desktop process whitelist instead of open prefix matching (T16).
+        return normalized is "whatsapp" or "whatsapp.root" or "whatsapp.native";
     }
 
     internal static bool IsPotentialClientProcess(int processId)

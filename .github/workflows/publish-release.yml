@@ -28,6 +28,7 @@ jobs:
   build-and-test:
     if: github.repository == 'jingjial2018-beep/JuChuang' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/stable'
     runs-on: windows-latest
+    timeout-minutes: 20
     outputs:
       version: ${{ steps.version.outputs.version }}
       tag: ${{ steps.version.outputs.tag }}
@@ -35,12 +36,6 @@ jobs:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
-      - name: Use Node.js 24 for release commands
-        uses: actions/setup-node@v6
-        with:
-          node-version: '24'
-      - name: Verify Node.js 24
-        run: node -e "if (process.versions.node.split('.')[0] !== '24') process.exit(1)"
       - uses: actions/setup-dotnet@v5
         with:
           dotnet-version: 10.0.x
@@ -122,16 +117,11 @@ jobs:
     needs: build-and-test
     if: github.repository == 'jingjial2018-beep/JuChuang' && github.ref == 'refs/heads/stable' && (inputs.operation == 'publish' || inputs.operation == 'republish')
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: write
       checks: read
     steps:
-      - name: Use Node.js 24 for release commands
-        uses: actions/setup-node@v6
-        with:
-          node-version: '24'
-      - name: Verify Node.js 24
-        run: node -e "if (process.versions.node.split('.')[0] !== '24') process.exit(1)"
       - name: Download tested candidate
         uses: actions/download-artifact@v7
         with:
@@ -155,7 +145,7 @@ jobs:
           headsha="$(gh api "repos/$GITHUB_REPOSITORY/branches/stable" --jq '.commit.sha')"
           [[ "$headsha" == "$GITHUB_SHA" ]] || { echo "::error::stable has advanced; restart validation"; exit 1; }
 
-          passed="$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/check-runs" --jq '[.check_runs[] | select(.name == "verify-stable-baseline" and .conclusion == "success")] | length')"
+          passed="$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/check-runs?per_page=100" --jq '[.check_runs[] | select(.name == "verify-stable-baseline" and .conclusion == "success")] | length')"
           [[ "$passed" -ge 1 ]] || { echo "::error::stable baseline CI has not passed"; exit 1; }
 
           latest="$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq '.tag_name')"

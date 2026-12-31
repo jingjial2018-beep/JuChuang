@@ -123,7 +123,22 @@ public static class ExitBatchService
         var killOutcomes = await Task.WhenAll(killTasks.Select(
             (task, offset) => ObserveKillRequestAsync(
                 task, killCtsList[offset], uniqueTargets[killIndices[offset]].ProcessId, operationTimeout)));
-        foreach (var cts in killCtsList) cts.Dispose();
+        for (var i = 0; i < killCtsList.Length; i++)
+        {
+            var cts = killCtsList[i];
+            if (killTasks[i].IsCompleted)
+            {
+                cts.Dispose();
+            }
+            else
+            {
+                _ = killTasks[i].ContinueWith(
+                    _ => cts.Dispose(),
+                    CancellationToken.None,
+                    TaskContinuationOptions.ExecuteSynchronously,
+                    TaskScheduler.Default);
+            }
+        }
 
         var killWaitIndices = new List<int>();
         for (var offset = 0; offset < killIndices.Count; offset++)

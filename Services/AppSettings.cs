@@ -51,9 +51,17 @@ public sealed class AppSettings
 
     public double? SidebarWidth { get; set; }
 
+    // Note: Stored locally in %LocalAppData%\JuChuang\settings.json; contains local account
+    // identity keys and user-assigned display names (never uploaded or synced) (T14).
     public Dictionary<string, string> AccountNamesByIdentity { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 
     public List<string> AccountOrder { get; set; } = [];
+
+    /// <summary>
+    /// Preserves unknown settings keys from newer versions across load/save roundtrips (T14).
+    /// </summary>
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public Dictionary<string, JsonElement>? ExtensionData { get; set; }
 
     private static readonly object SaveLock = new();
     private static readonly JsonSerializerOptions SerializerOptions = new() { WriteIndented = true };

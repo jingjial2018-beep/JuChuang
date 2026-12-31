@@ -134,6 +134,8 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
     private CaptionOverlayWindow? _captionOverlay;
 
+    internal bool IsSessionLocked => IsJNestProtected;
+
     private void SyncCaptionOverlay()
     {
         var shouldShow = IsLoaded && IsVisible && !_isClosing && !IsJNestProtected
@@ -517,12 +519,6 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         }
         UpdateMaximizeGlyph();
         var isMinimized = WindowState == WindowState.Minimized;
-        if (isMinimized && _taskbarAnchor is not null && _taskbarAnchor.WindowState != WindowState.Minimized)
-        {
-            WindowState = WindowState.Normal;
-            MinimizeManagerWindow();
-            return;
-        }
 
         // 最小化时看不到时钟，暂停每秒刷新；恢复时立即补一次。
         if (isMinimized)
@@ -2752,10 +2748,12 @@ public partial class MainWindow : Window, INotifyPropertyChanged
                     other.ProfileState = AccountProfileState.WaitingForLocalData;
                     other.ProfileDiagnosticCode = "IdentityConflict";
                     other.ProfileDiagnosticDetail = "不同微信进程声明同一个账号，已撤回双方身份绑定。";
+                    ResetAccountBadgeAndNotificationState(other);
                     RefreshSelectedProfileStatus(other);
                     ScheduleAccountResolutionRetry(other.ProcessId);
                 }
                 DiagnosticLogService.WriteActivityEvent("wechat-identity-conflict-both-isolated", processId);
+                entry.AccountGeneration++;
                 entry.IdentityKey = null;
                 entry.AccountId = null;
                 entry.AvatarPath = null;
@@ -2764,6 +2762,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
                 entry.ProfileState = AccountProfileState.WaitingForLocalData;
                 entry.ProfileDiagnosticCode = "IdentityConflict";
                 entry.ProfileDiagnosticDetail = "两个活动微信进程声明了同一账号，等待独立验证。";
+                ResetAccountBadgeAndNotificationState(entry);
                 RefreshSelectedProfileStatus(entry);
                 ScheduleAccountResolutionRetry(processId);
                 return;
@@ -3123,11 +3122,6 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         _captionOverlay?.SyncToHost(ClientArea, visible: false, isPinned: Topmost, showGlyphs: false);
         WindowHost.HandleOwnerWindowStateChanged(true);
         _clockTimer.Stop();
-        if (_taskbarAnchor is not null)
-        {
-            _taskbarAnchor.ShowInTaskbar = false;
-            _taskbarAnchor.Hide();
-        }
         ShowInTaskbar = false;
         Hide();
     }

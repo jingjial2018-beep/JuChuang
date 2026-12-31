@@ -353,13 +353,22 @@ public partial class MainWindow
         _pendingToastActivation = null;
     }
 
+    private long _lastForegroundDispatchTicks;
+    private long _lastWeChatEventDispatchTicks;
+    private long _lastNotificationSoundTicks;
+
     private void OnClientWindowEvent(
         IntPtr hook, uint eventType, IntPtr window, int objectId, int childId,
         uint eventThread, uint eventTime)
     {
         if (_isClosing || window == IntPtr.Zero) return;
+        var nowTicks = Environment.TickCount64;
         if (eventType == NativeMethods.EVENT_SYSTEM_FOREGROUND)
         {
+            // Throttle high-frequency foreground WinEvents before queueing to UI dispatcher (T15).
+            var prev = Interlocked.Read(ref _lastForegroundDispatchTicks);
+            if (nowTicks - prev < 120 || Interlocked.CompareExchange(ref _lastForegroundDispatchTicks, nowTicks, prev) != prev)
+                return;
             Dispatcher.BeginInvoke(DispatcherPriority.Input, new Action(RefreshViewedBadgeEntry));
             return;
         }
@@ -369,6 +378,10 @@ public partial class MainWindow
         {
             return;
         }
+
+        var prevWeChat = Interlocked.Read(ref _lastWeChatEventDispatchTicks);
+        if (nowTicks - prevWeChat < 250 || Interlocked.CompareExchange(ref _lastWeChatEventDispatchTicks, nowTicks, prevWeChat) != prevWeChat)
+            return;
 
         NativeMethods.GetWindowThreadProcessId(window, out var rawProcessId);
         var processId = unchecked((int)rawProcessId);
@@ -454,8 +467,16 @@ public partial class MainWindow
             // flashing the bottom-left status card (badges + taskbar + Toast already notify).
             _pendingStatusText = IsJNestProtected ? "收到新消息" : $"{entry.DisplayName} 收到新消息";
             _pendingMessageEntry = entry;
-            if (!doNotDisturb && _settings.EnableNotificationSound)
-                SystemSounds.Exclamation.Play();
+            // Suppress sound while locked (T13) and enforce 5s cooldown between chimes (T15).
+            if (!doNotDisturb && !IsJNestProtected && _settings.EnableNotificationSound)
+            {
+                var nowSoundTicks = Environment.TickCount64;
+                if (nowSoundTicks - _lastNotificationSoundTicks >= 5000)
+                {
+                    _lastNotificationSoundTicks = nowSoundTicks;
+                    SystemSounds.Exclamation.Play();
+                }
+            }
         }
 
         var managerHandle = GetTaskbarWindowHandle();
@@ -473,8 +494,9 @@ public partial class MainWindow
             ShowAccountNotification(entry);
         }
 
-        if (!notifyActivity || !_settings.EnableTaskbarFlash
-            || (!IsJNestProtected && IsManagerInForeground()))
+        // Respect DND (T15) and lock privacy (T13) for taskbar flashing.
+        if (!notifyActivity || doNotDisturb || IsJNestProtected
+            || !_settings.EnableTaskbarFlash || IsManagerInForeground())
         {
             return;
         }
