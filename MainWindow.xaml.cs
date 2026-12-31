@@ -134,6 +134,8 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
     private CaptionOverlayWindow? _captionOverlay;
 
+    internal bool IsSessionLocked => IsJNestProtected;
+
     private void SyncCaptionOverlay()
     {
         var shouldShow = IsLoaded && IsVisible && !_isClosing && !IsJNestProtected
@@ -439,22 +441,14 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         AdjustFrameForSidebar(collapsing);
     }
 
-    // Collapse-only frame sizing. Collapsing narrows the frame until the
-    // hosted client is 1.50x as wide as it is tall (client height = frame
-    // height - 44 title - 32 status header - 32 status bar), so the client
-    // lands between the old full-shrink frame (too square) and the
-    // unstretched 1.66 width (too wide). The right edge stays anchored.
-    // Expanding restores the exact pre-collapse geometry, or re-adds the
-    // applied shrink when the user resized the window while collapsed.
-    // Only the toggle handler calls this: the maximize/restore path
-    // through SetSidebarCollapsed must never resize the frame.
+    // Collapse-only frame sizing (kept for RegressionProbe.SidebarCollapseFrame).
+    // Collapsing narrows the outer frame by 156 DIP (220 -> 64) so the hosted
+    // client workspace width stays unchanged. The right edge stays anchored.
     private void AdjustFrameForSidebar(bool collapsing)
     {
         if (WindowState != WindowState.Normal) return;
         if (collapsing)
         {
-            // Keep the hosted WeChat width (895 DIP) unchanged when collapsing the 220 DIP
-            // sidebar to the 64 DIP rail (156 DIP delta) so the frame narrows naturally.
             var newWidth = Math.Max(MinWidth, Width - 156);
             if (newWidth >= Width) { _collapsedAppliedWidth = 0; return; }
             _collapseRestoreWidth = Width;
@@ -517,12 +511,6 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         }
         UpdateMaximizeGlyph();
         var isMinimized = WindowState == WindowState.Minimized;
-        if (isMinimized && _taskbarAnchor is not null && _taskbarAnchor.WindowState != WindowState.Minimized)
-        {
-            WindowState = WindowState.Normal;
-            MinimizeManagerWindow();
-            return;
-        }
 
         // 最小化时看不到时钟，暂停每秒刷新；恢复时立即补一次。
         if (isMinimized)
@@ -2029,7 +2017,9 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             try
             {
                 if (_isClosing || IsJNestProtected || _allExitInProgress) return;
-                result = await ScanClientsCoreAsync();
+                // 用户手动点击“扫描客户端”时，也重新发现之前弹出后从侧栏移除的独立窗口，
+                // 并保持“独立窗口”状态不强行抢占嵌入。
+                result = await ScanClientsCoreAsync(includeRemoved: true);
             }
             finally
             {
@@ -2143,6 +2133,17 @@ public partial class MainWindow : Window, INotifyPropertyChanged
                     continue;
 
                 entry = CreateEntry(candidate);
+                var wasDismissed = _dismissedWindowHandles.Remove(candidate.Handle);
+                var candidateStart = candidate.ProcessStartUtcTicks ?? TryGetProcessStartUtcTicks(candidate.ProcessId);
+                if (candidateStart is { } removedStart
+                    && _removedDetachedProcesses.Remove((candidate.ProcessId, removedStart)))
+                {
+                    wasDismissed = true;
+                }
+                if (wasDismissed)
+                {
+                    entry.IsManuallyDetached = true;
+                }
                 entry.Status = "独立窗口";
                 Entries.Add(entry);
                 newCount++;
@@ -2752,10 +2753,12 @@ public partial class MainWindow : Window, INotifyPropertyChanged
                     other.ProfileState = AccountProfileState.WaitingForLocalData;
                     other.ProfileDiagnosticCode = "IdentityConflict";
                     other.ProfileDiagnosticDetail = "不同微信进程声明同一个账号，已撤回双方身份绑定。";
+                    ResetAccountBadgeAndNotificationState(other);
                     RefreshSelectedProfileStatus(other);
                     ScheduleAccountResolutionRetry(other.ProcessId);
                 }
                 DiagnosticLogService.WriteActivityEvent("wechat-identity-conflict-both-isolated", processId);
+                entry.AccountGeneration++;
                 entry.IdentityKey = null;
                 entry.AccountId = null;
                 entry.AvatarPath = null;
@@ -2764,6 +2767,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
                 entry.ProfileState = AccountProfileState.WaitingForLocalData;
                 entry.ProfileDiagnosticCode = "IdentityConflict";
                 entry.ProfileDiagnosticDetail = "两个活动微信进程声明了同一账号，等待独立验证。";
+                ResetAccountBadgeAndNotificationState(entry);
                 RefreshSelectedProfileStatus(entry);
                 ScheduleAccountResolutionRetry(processId);
                 return;
@@ -3123,11 +3127,6 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         _captionOverlay?.SyncToHost(ClientArea, visible: false, isPinned: Topmost, showGlyphs: false);
         WindowHost.HandleOwnerWindowStateChanged(true);
         _clockTimer.Stop();
-        if (_taskbarAnchor is not null)
-        {
-            _taskbarAnchor.ShowInTaskbar = false;
-            _taskbarAnchor.Hide();
-        }
         ShowInTaskbar = false;
         Hide();
     }

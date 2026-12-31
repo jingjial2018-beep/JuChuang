@@ -27,8 +27,9 @@ public sealed class ExternalWindowHost : HwndHost
     private readonly DispatcherTimer _locationTrailingTimer;
     private int _ownerDpiChangeGeneration;
     private static readonly bool ExperimentalDpiRecalibration =
-        string.Equals(Environment.GetEnvironmentVariable("JNEST_EXPERIMENTAL_DPI_RECALIBRATION"),
-            "1", StringComparison.Ordinal);
+        !string.Equals(Environment.GetEnvironmentVariable("JNEST_EXPERIMENTAL_DPI_RECALIBRATION"),
+            "0", StringComparison.Ordinal);
+    private uint _lastOwnerDpi;
     private readonly DispatcherTimer _windowLockTimer;
     private readonly NativeMethods.WinEventDelegate _winEventCallback;
     private IntPtr _hostHandle;
@@ -170,33 +171,89 @@ public sealed class ExternalWindowHost : HwndHost
             if (generation != _ownerDpiChangeGeneration || _hostHandle == IntPtr.Zero) return;
             RecordDpiGeometry("700ms");
             if (!ExperimentalDpiRecalibration || _ownerMinimized
-                || _modalDialogSuppressionCount != 0
-                || _currentHandle == IntPtr.Zero
-                || !_hostedWindows.TryGetValue(_currentHandle, out var state)
-                || state.CenterInHost || !NativeMethods.IsWindow(_currentHandle))
+                || _modalDialogSuppressionCount != 0)
                 return;
 
-            // Experimental opt-in only: remeasure the *selected* native window.
-            // Never mutate the original Rect used to restore a popped-out client,
-            // or the geometry of an off-screen parked background window.
-            var hwnd = _currentHandle;
-            if (!NativeMethods.GetWindowRect(hwnd, out var first)
-                || !NativeMethods.TryGetExtendedFrameBounds(hwnd, out var firstFrame))
-                return;
-            await Task.Delay(120);
-            if (generation != _ownerDpiChangeGeneration || _hostHandle == IntPtr.Zero
-                || _ownerMinimized || _modalDialogSuppressionCount != 0
-                || _currentHandle != hwnd || !_hostedWindows.TryGetValue(hwnd, out state)
-                || !NativeMethods.GetWindowRect(hwnd, out var second)
-                || !NativeMethods.TryGetExtendedFrameBounds(hwnd, out var secondFrame))
-                return;
-            if (!SameSize(first, second) || !SameSize(firstFrame, secondFrame)) return;
-            var measured = CalculateHostInsets(hwnd, second);
-            if (measured == state.Insets) return;
-            _hostedWindows[hwnd] = state with { Insets = measured };
-            ResizeCurrentWindow();
-            DiagnosticLogService.WriteActivityEvent(
-                $"host-dpi-opt-in-recalibrated target={targetDpi} previous={state.Insets} measured={measured}");
+            // Recalibrate all hosted windows on runtime DPI change (T11 / R6):
+            // initialize _lastOwnerDpi if unset, scale CenterInHost rects proportionally
+            // with screen-bounds clamping, and remeasure insets for ALL overlay windows
+            // after a 120ms stability confirmation.
+            var ownerRoot = GetOwnerRoot();
+            var previousDpi = _lastOwnerDpi;
+            if (previousDpi == 0 && ownerRoot != IntPtr.Zero)
+            {
+                previousDpi = NativeMethods.GetDpiForWindow(ownerRoot);
+            }
+            _lastOwnerDpi = targetDpi > 0 ? targetDpi : previousDpi;
+            var scaleRatio = (previousDpi > 0 && targetDpi > 0 && previousDpi != targetDpi)
+                ? (double)targetDpi / previousDpi
+                : 1.0;
+
+            // Snapshot first rects for 2-sample stability confirmation on overlay windows.
+            var firstRects = new Dictionary<IntPtr, (NativeMethods.RECT Rect, NativeMethods.RECT Frame)>();
+            foreach (var pair in _hostedWindows.ToArray())
+            {
+                if (!pair.Value.IsChildHosted && NativeMethods.IsWindow(pair.Key)
+                    && NativeMethods.GetWindowRect(pair.Key, out var r1)
+                    && NativeMethods.TryGetExtendedFrameBounds(pair.Key, out var f1))
+                {
+                    firstRects[pair.Key] = (r1, f1);
+                }
+            }
+            if (firstRects.Count > 0)
+            {
+                await Task.Delay(120);
+                if (generation != _ownerDpiChangeGeneration || _hostHandle == IntPtr.Zero
+                    || _ownerMinimized || _modalDialogSuppressionCount != 0)
+                    return;
+            }
+
+            foreach (var pair in _hostedWindows.ToArray())
+            {
+                var h = pair.Key;
+                var st = pair.Value;
+                if (!NativeMethods.IsWindow(h)) continue;
+                var updated = st;
+                if (st.CenterInHost && Math.Abs(scaleRatio - 1.0) > 0.01)
+                {
+                    var scaledW = Math.Max(200, (int)Math.Round(st.Rect.Width * scaleRatio));
+                    var scaledH = Math.Max(200, (int)Math.Round(st.Rect.Height * scaleRatio));
+                    var (clampedL, clampedT) = ClampRestoreOrigin(h, st.Rect.Left, st.Rect.Top, scaledW, scaledH);
+                    updated = updated with
+                    {
+                        Rect = new NativeMethods.RECT
+                        {
+                            Left = clampedL,
+                            Top = clampedT,
+                            Right = clampedL + scaledW,
+                            Bottom = clampedT + scaledH
+                        }
+                    };
+                }
+                if (!st.IsChildHosted && firstRects.TryGetValue(h, out var first)
+                    && NativeMethods.GetWindowRect(h, out var second)
+                    && NativeMethods.TryGetExtendedFrameBounds(h, out var secondFrame)
+                    && SameSize(first.Rect, second) && SameSize(first.Frame, secondFrame))
+                {
+                    var measured = CalculateHostInsets(h, second);
+                    if (measured != updated.Insets)
+                    {
+                        updated = updated with { Insets = measured };
+                    }
+                }
+                if (!updated.Equals(st))
+                {
+                    _hostedWindows[h] = updated;
+                }
+            }
+
+            _lastClientClipKey = default;
+            if (_currentHandle != IntPtr.Zero && NativeMethods.IsWindow(_currentHandle))
+            {
+                ResizeCurrentWindow();
+                DiagnosticLogService.WriteActivityEvent(
+                    $"host-dpi-recalibrated target={targetDpi} prev={previousDpi} count={_hostedWindows.Count}");
+            }
         }
         catch (Exception error)
         {
@@ -464,6 +521,9 @@ public sealed class ExternalWindowHost : HwndHost
         {
             return false;
         }
+        // Check hung state BEFORE mutating _currentHandle or parking the currently
+        // active window so a hung target never blanks out the healthy window (T12).
+        if (IsClientHung(handle, "show")) return false;
 
         if (_holePunchOwnerTarget != IntPtr.Zero && _holePunchOwnerTarget != handle)
         {
@@ -475,7 +535,6 @@ public sealed class ExternalWindowHost : HwndHost
 
         var previousCurrent = _currentHandle;
         _currentHandle = handle;
-        if (IsClientHung(handle, "show")) return false;
         if (_hostedWindows.TryGetValue(handle, out var showState) && showState.IsChildHosted)
         {
             RestoreSolidShell();
@@ -493,6 +552,7 @@ public sealed class ExternalWindowHost : HwndHost
                     NotifyChildActive(handle, active: true);
                     SyncChildScreenPosition(handle, force: true);
                     ScheduleChildActiveReinforcement(handle);
+                    ScheduleChildHostVerification(handle, expectActive: true);
                 }
                 RestoreOwnedLoginDialog(handle);
             }
@@ -763,8 +823,10 @@ public sealed class ExternalWindowHost : HwndHost
         if (IsClientHung(handle, "detach"))
         {
             // Never block JNest shutdown or detach on a hung client thread, but DO detach
-            // WS_CHILD parentship via SetParent (T2) so destroying _hostHandle never kills
-            // the client HWND. Retain tracking on failure so retries/shutdown can recover (T3).
+            // WS_CHILD parentship via SetParent (T2 / R1). If reparent verification succeeds
+            // (stillChild == false), remove tracking and return true so EnforceHostedWindow
+            // never re-embeds or parks the popped-out window when the client unfreezes.
+            var detached = false;
             if (state.IsChildHosted)
             {
                 TryEnableDwmNcDisabled(handle, disable: false);
@@ -774,9 +836,12 @@ public sealed class ExternalWindowHost : HwndHost
                 var targetParent = state.OriginalParent != IntPtr.Zero && NativeMethods.IsWindow(state.OriginalParent)
                     ? state.OriginalParent
                     : IntPtr.Zero;
-                NativeMethods.SetParent(handle, targetParent);
+                _ = NativeMethods.SetParent(handle, targetParent);
+                var stillChild = NativeMethods.IsChild(_hostHandle, handle)
+                    || NativeMethods.GetParent(handle) == _hostHandle;
+                detached = !stillChild;
                 DiagnosticLogService.WriteActivityEvent(
-                    $"host-detach-hung-reparent hwnd=0x{handle.ToInt64():X} stillChild={NativeMethods.IsChild(_hostHandle, handle)}");
+                    $"host-detach-hung-reparent hwnd=0x{handle.ToInt64():X} stillChild={stillChild} detached={detached}");
             }
             else
             {
@@ -790,8 +855,13 @@ public sealed class ExternalWindowHost : HwndHost
                 | NativeMethods.SWP_ASYNCWINDOWPOS);
             NativeMethods.ShowWindowAsync(handle, NativeMethods.SW_SHOWNOACTIVATE);
             ReleaseOwnedLoginDialog(handle, asyncShow: true);
+            if (detached)
+            {
+                RemoveHostedTracking(handle);
+                return true;
+            }
             DiagnosticLogService.WriteActivityEvent(
-                $"host-detach-hung-retained hwnd=0x{handle.ToInt64():X} childHosted={state.IsChildHosted}");
+                $"host-detach-hung-retained hwnd=0x{handle.ToInt64():X} childHosted={state.IsChildHosted} detached=False");
             return false;
         }
 
@@ -918,6 +988,8 @@ public sealed class ExternalWindowHost : HwndHost
             0, 0, 1, 1, hwndParent.Handle, IntPtr.Zero,
             NativeMethods.GetModuleHandle(null), IntPtr.Zero);
         if (_hostHandle == IntPtr.Zero) throw new InvalidOperationException("无法创建本地窗口容器。");
+        var ownerDpi = NativeMethods.GetDpiForWindow(hwndParent.Handle);
+        if (ownerDpi > 0) _lastOwnerDpi = ownerDpi;
         StartWindowLockMonitoring();
         return new HandleRef(this, _hostHandle);
     }
@@ -976,7 +1048,7 @@ public sealed class ExternalWindowHost : HwndHost
                 // ~7px on left/right/bottom even under WS_CHILD), matching FocusWindow's
                 // nc_insets() expansion. Do NOT fall back to cached top-level state.Insets when
                 // MeasureChildNcInsets returns all-zero (zero-border clients like WhatsApp, T4).
-                var ins = MeasureChildNcInsets(_currentHandle);
+                var ins = GetChildHostInsets(_currentHandle);
                 var childX = -ins.Left;
                 var childY = -ins.Top;
                 var childW = Math.Max(1, hostRect.Width + ins.Left + ins.Right);
@@ -1469,8 +1541,11 @@ public sealed class ExternalWindowHost : HwndHost
         {
             // Child positioning and parking use SWP_ASYNCWINDOWPOS to prevent cross-process
             // message-loop deadlocks, so immediate synchronous GetWindowRect checks would
-            // race with the client thread. Confirmed SetParent ownership is the invariant.
-            return NativeMethods.GetParent(handle) == _hostHandle;
+            // race with the client thread. Confirmed SetParent ownership is the synchronous
+            // invariant; delayed verification confirms actual visibility / parking (R8).
+            var parentOk = NativeMethods.GetParent(handle) == _hostHandle;
+            if (parentOk) ScheduleChildHostVerification(handle, expectActive: active);
+            return parentOk;
         }
         if (!NativeMethods.IsWindowVisible(handle)
             || !HasExpectedOwnership(handle, active, state)
@@ -1493,6 +1568,44 @@ public sealed class ExternalWindowHost : HwndHost
             Bottom = state.Insets.Top + Math.Max(1, hostRect.Height)
         };
         return HostedWindowHealthPolicy.HasExpectedClip(regionKind, region, expectedRegion);
+    }
+
+    private void ScheduleChildHostVerification(IntPtr handle, bool expectActive)
+    {
+        if (handle == IntPtr.Zero || _hostHandle == IntPtr.Zero) return;
+        _ = Dispatcher.InvokeAsync(async () =>
+        {
+            try
+            {
+                await Task.Delay(180);
+                if (_hostHandle == IntPtr.Zero
+                    || !_hostedWindows.TryGetValue(handle, out var state)
+                    || !state.IsChildHosted
+                    || !NativeMethods.IsWindow(handle))
+                {
+                    return;
+                }
+
+                var parentOk = NativeMethods.GetParent(handle) == _hostHandle;
+                var isSelected = _currentHandle == handle;
+                var stateOk = expectActive && isSelected && !_ownerMinimized && _modalDialogSuppressionCount == 0
+                    ? parentOk && NativeMethods.IsWindowVisible(handle) && !IsParkedOffScreen(handle)
+                    : !expectActive && !isSelected
+                        ? parentOk && IsParkedOffScreen(handle)
+                        : parentOk;
+                if (!stateOk)
+                {
+                    NativeMethods.GetWindowThreadProcessId(handle, out var pid);
+                    DiagnosticLogService.WriteActivityEvent(
+                        $"host-child-verify-delayed-failed hwnd=0x{handle.ToInt64():X} expectActive={expectActive} parentOk={parentOk} visible={NativeMethods.IsWindowVisible(handle)} parked={IsParkedOffScreen(handle)}",
+                        (int)pid);
+                }
+            }
+            catch
+            {
+                // Best-effort delayed verification; never disrupt UI thread.
+            }
+        }, DispatcherPriority.Background);
     }
 
     private static bool VerifyStandaloneWindow(IntPtr handle, HostedWindowState state)
@@ -1938,10 +2051,21 @@ public sealed class ExternalWindowHost : HwndHost
             || !NativeMethods.GetWindowRect(handle, out var childRect))
             return false;
         if (state.CenterInHost) return false;
-        var ins = MeasureChildNcInsets(handle);
+        var ins = GetChildHostInsets(handle);
         var expectedW = Math.Max(1, hostRect.Width + ins.Left + ins.Right);
         var expectedH = Math.Max(1, hostRect.Height + ins.Top + ins.Bottom);
-        return Math.Abs(childRect.Width - expectedW) > 2 || Math.Abs(childRect.Height - expectedH) > 2;
+        if (Math.Abs(childRect.Width - expectedW) > 2 || Math.Abs(childRect.Height - expectedH) > 2)
+            return true;
+        // Also verify child origin matches host screen origin minus insets (T12).
+        var origin = new NativeMethods.POINT { X = 0, Y = 0 };
+        if (NativeMethods.ClientToScreen(_hostHandle, ref origin))
+        {
+            var expectedLeft = origin.X - ins.Left;
+            var expectedTop = origin.Y - ins.Top;
+            if (Math.Abs(childRect.Left - expectedLeft) > 2 || Math.Abs(childRect.Top - expectedTop) > 2)
+                return true;
+        }
+        return false;
     }
 
     private void TryCenterClientPopup(IntPtr popup)
@@ -1990,6 +2114,18 @@ public sealed class ExternalWindowHost : HwndHost
         }
         NativeMethods.SetWindowPos(popup, IntPtr.Zero, targetX, targetY, 0, 0,
             NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOZORDER | NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_ASYNCWINDOWPOS);
+    }
+
+    // Trim 6 DIP past the measured non-client left inset of WS_CHILD windows so frameless
+    // clients (e.g. WeChat 4.x Qt) have their internal client-edge HTLEFT resize hotzone
+    // clipped outside the host container and never flash a <-> cursor on the sidebar seam.
+    private static HostInsets GetChildHostInsets(IntPtr handle)
+    {
+        var ins = MeasureChildNcInsets(handle);
+        var dpi = NativeMethods.GetDpiForWindow(handle);
+        var scale = dpi > 0 ? dpi / 96.0 : 1.0;
+        var extraLeftTrimPx = (int)Math.Ceiling(6.0 * scale);
+        return ins with { Left = ins.Left + extraLeftTrimPx };
     }
 
     private static HostInsets MeasureChildNcInsets(IntPtr handle)

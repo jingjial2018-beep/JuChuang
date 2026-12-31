@@ -15,9 +15,13 @@ permissions:
 jobs:
   verify-stable-baseline:
     runs-on: windows-latest
+    timeout-minutes: 20
     steps:
       - name: Checkout source
         uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          fetch-tags: true
       - name: Set up .NET 10
         uses: actions/setup-dotnet@v5
         with:

@@ -20,6 +20,9 @@ public partial class MainWindow
     private readonly List<IntPtr> _clientActivityHooks = [];
     private readonly Dictionary<int, (IntPtr NameHook, IntPtr StateHook)> _wechatPidActivityHooks = [];
     private readonly Dictionary<string, string> _lockedToastTokens = new(StringComparer.Ordinal);
+    private readonly Queue<string> _lockedToastTokenOrder = new();
+    private const int MaxLockedToastTokens = 64;
+    private static string? _verifiedBrandToastLogoPath;
     private ClientWindowEntry? _viewedBadgeEntry;
     private readonly Dictionary<ClientWindowEntry, DateTime> _lastClientActivityScan = [];
     private readonly Dictionary<ClientWindowEntry, int> _activityRetryGeneration = [];
@@ -29,6 +32,7 @@ public partial class MainWindow
     private static readonly TimeSpan ToastActivationWindow = TimeSpan.FromMinutes(2);
     private const string AccountToastGroup = "jnest-account-messages";
     private readonly Dictionary<ClientWindowEntry, DateTime> _lastAccountToast = [];
+    private readonly Dictionary<ClientWindowEntry, int> _lastAccountToastCount = [];
     private PendingToastActivation? _pendingToastActivation;
 
     private sealed record PendingToastActivation(string? Account, int ProcessId, long? ProcessStartUtcTicks,
@@ -249,6 +253,7 @@ public partial class MainWindow
         }
 
         if (entry is null) return;
+        InvalidateBadgeObservation(entry);
         StopTaskbarFlash();
         DismissAccountToast(entry);
         RequestSelectedBadgeCalibration(entry);
@@ -353,13 +358,22 @@ public partial class MainWindow
         _pendingToastActivation = null;
     }
 
+    private long _lastForegroundDispatchTicks;
+    private long _lastWeChatEventDispatchTicks;
+    private long _lastNotificationSoundTicks;
+
     private void OnClientWindowEvent(
         IntPtr hook, uint eventType, IntPtr window, int objectId, int childId,
         uint eventThread, uint eventTime)
     {
         if (_isClosing || window == IntPtr.Zero) return;
+        var nowTicks = Environment.TickCount64;
         if (eventType == NativeMethods.EVENT_SYSTEM_FOREGROUND)
         {
+            // Throttle high-frequency foreground WinEvents before queueing to UI dispatcher (T15).
+            var prev = Interlocked.Read(ref _lastForegroundDispatchTicks);
+            if (nowTicks - prev < 120 || Interlocked.CompareExchange(ref _lastForegroundDispatchTicks, nowTicks, prev) != prev)
+                return;
             Dispatcher.BeginInvoke(DispatcherPriority.Input, new Action(RefreshViewedBadgeEntry));
             return;
         }
@@ -369,6 +383,10 @@ public partial class MainWindow
         {
             return;
         }
+
+        var prevWeChat = Interlocked.Read(ref _lastWeChatEventDispatchTicks);
+        if (nowTicks - prevWeChat < 250 || Interlocked.CompareExchange(ref _lastWeChatEventDispatchTicks, nowTicks, prevWeChat) != prevWeChat)
+            return;
 
         NativeMethods.GetWindowThreadProcessId(window, out var rawProcessId);
         var processId = unchecked((int)rawProcessId);
@@ -454,8 +472,16 @@ public partial class MainWindow
             // flashing the bottom-left status card (badges + taskbar + Toast already notify).
             _pendingStatusText = IsJNestProtected ? "收到新消息" : $"{entry.DisplayName} 收到新消息";
             _pendingMessageEntry = entry;
-            if (!doNotDisturb && _settings.EnableNotificationSound)
-                SystemSounds.Exclamation.Play();
+            // Suppress sound while locked (T13) and enforce 5s cooldown between chimes (T15).
+            if (!doNotDisturb && !IsJNestProtected && _settings.EnableNotificationSound)
+            {
+                var nowSoundTicks = Environment.TickCount64;
+                if (nowSoundTicks - _lastNotificationSoundTicks >= 5000)
+                {
+                    _lastNotificationSoundTicks = nowSoundTicks;
+                    SystemSounds.Exclamation.Play();
+                }
+            }
         }
 
         var managerHandle = GetTaskbarWindowHandle();
@@ -473,8 +499,9 @@ public partial class MainWindow
             ShowAccountNotification(entry);
         }
 
-        if (!notifyActivity || !_settings.EnableTaskbarFlash
-            || (!IsJNestProtected && IsManagerInForeground()))
+        // Respect DND (T15) and lock privacy (T13) for taskbar flashing.
+        if (!notifyActivity || doNotDisturb || IsJNestProtected
+            || !_settings.EnableTaskbarFlash || IsManagerInForeground())
         {
             return;
         }
@@ -521,16 +548,25 @@ public partial class MainWindow
             foreach (var entry in Entries.ToArray())
                 DismissAccountToast(entry);
             _lastAccountToast.Clear();
+            _lastAccountToastCount.Clear();
         }
     }
 
     private static string GetAccountToastTag(ClientWindowEntry entry)
-        => $"account-{entry.ProcessId}";
+    {
+        if (string.IsNullOrWhiteSpace(entry.IdentityKey))
+            return $"account-{entry.ProcessId}";
+        var hash = System.Security.Cryptography.SHA256.HashData(
+            System.Text.Encoding.UTF8.GetBytes(entry.IdentityKey));
+        var suffix = Convert.ToHexString(hash, 0, 4).ToLowerInvariant();
+        return $"account-{entry.ProcessId}-{suffix}";
+    }
 
     private void DismissAccountToast(ClientWindowEntry entry)
     {
-        InvalidateBadgeObservation(entry);
+        // Dismissing a toast must not invalidate badge observation baselines (R9).
         _lastAccountToast.Remove(entry);
+        _lastAccountToastCount.Remove(entry);
         try
         {
             ToastNotificationManagerCompat.History.Remove(
@@ -638,18 +674,21 @@ public partial class MainWindow
     private void ShowAccountNotification(ClientWindowEntry entry)
     {
         var now = DateTime.UtcNow;
+        var unreadCount = entry.MessageAlertCount;
+        var previousCount = _lastAccountToastCount.TryGetValue(entry, out var lastCount) ? lastCount : 0;
         if (_lastAccountToast.TryGetValue(entry, out var previous)
-            && now - previous < AccountToastCooldown) return;
+            && now - previous < AccountToastCooldown
+            && unreadCount <= previousCount) return;
         _lastAccountToast[entry] = now;
+        _lastAccountToastCount[entry] = unreadCount;
         var isProtected = IsJNestProtected;
         var channelLabel = entry.Kind == ClientKind.WhatsApp ? "WhatsApp" : "微信";
         var title = isProtected ? "JNest · 新消息" : $"{entry.DisplayName} · {channelLabel}";
-        var unreadCount = entry.MessageAlertCount;
         var body = isProtected
             ? "解锁 JNest 后查看"
             : unreadCount > 0
-                ? $"有 {unreadCount} 条未读消息 · 点击快速切换"
-                : "收到新消息 · 点击快速切换";
+                ? $"有 {unreadCount} 条未读消息"
+                : "收到新消息";
         try
         {
             var toast = new ToastContentBuilder()
@@ -661,9 +700,14 @@ public partial class MainWindow
             {
                 if (!string.IsNullOrWhiteSpace(entry.IdentityKey))
                 {
-                    if (_lockedToastTokens.Count > 64) _lockedToastTokens.Clear();
+                    while (_lockedToastTokens.Count >= MaxLockedToastTokens && _lockedToastTokenOrder.Count > 0)
+                    {
+                        var oldest = _lockedToastTokenOrder.Dequeue();
+                        _lockedToastTokens.Remove(oldest);
+                    }
                     var token = Guid.NewGuid().ToString("N");
                     _lockedToastTokens[token] = entry.IdentityKey;
+                    _lockedToastTokenOrder.Enqueue(token);
                     toast.AddArgument("accountToken", token);
                 }
             }
@@ -682,21 +726,10 @@ public partial class MainWindow
             }
             else
             {
-                // Only a public app logo is written to the temporary image cache.
-                // Chat/message content and account profile data are never exported.
-                var fallback = Path.Combine(Path.GetTempPath(), "JNest-brand-toast.png");
-                if (!File.Exists(fallback))
-                {
-                    var resource = Application.GetResourceStream(
-                        new Uri("pack://application:,,,/Assets/app-logo.png"));
-                    if (resource is not null)
-                    {
-                        using var input = resource.Stream;
-                        using var output = File.Create(fallback);
-                        input.CopyTo(output);
-                    }
-                }
-                if (File.Exists(fallback))
+                // Write the embedded brand logo to a content-hashed temp filename and
+                // verify its integrity instead of reusing a fixed filename in %TEMP% (R9).
+                var fallback = EnsureVerifiedBrandToastLogo();
+                if (!string.IsNullOrWhiteSpace(fallback) && File.Exists(fallback))
                     toast.AddAppLogoOverride(new Uri(fallback), ToastGenericAppLogoCrop.Circle);
             }
             // Stable tag+group replaces the existing account notification
@@ -712,10 +745,48 @@ public partial class MainWindow
         catch (Exception exception)
         {
             _lastAccountToast.Remove(entry);
+            _lastAccountToastCount.Remove(entry);
             DiagnosticLogService.WriteActivityEvent(
                 "toast-submit-failed-" + exception.GetType().Name, entry.ProcessId);
             // Native balloon tips can play an independent Windows sound. The
             // unread state and the selected attention channels still apply.
+        }
+    }
+
+    private static string? EnsureVerifiedBrandToastLogo()
+    {
+        try
+        {
+            var resource = Application.GetResourceStream(
+                new Uri("pack://application:,,,/Assets/app-logo.png"));
+            if (resource is null) return null;
+            using var ms = new MemoryStream();
+            using (var input = resource.Stream) input.CopyTo(ms);
+            var bytes = ms.ToArray();
+            var hash = System.Security.Cryptography.SHA256.HashData(bytes);
+            var hashTag = Convert.ToHexString(hash, 0, 6).ToLowerInvariant();
+            var targetPath = Path.Combine(Path.GetTempPath(), $"JNest-brand-toast-{hashTag}.png");
+            if (_verifiedBrandToastLogoPath == targetPath && File.Exists(targetPath)
+                && new FileInfo(targetPath).Length == bytes.Length)
+            {
+                return targetPath;
+            }
+            if (File.Exists(targetPath))
+            {
+                var existingHash = System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(targetPath));
+                if (existingHash.SequenceEqual(hash))
+                {
+                    _verifiedBrandToastLogoPath = targetPath;
+                    return targetPath;
+                }
+            }
+            File.WriteAllBytes(targetPath, bytes);
+            _verifiedBrandToastLogoPath = targetPath;
+            return targetPath;
+        }
+        catch
+        {
+            return null;
         }
     }
 

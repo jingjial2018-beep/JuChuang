@@ -145,6 +145,12 @@ public static class ClientWindowDiscovery
                 if (isManagedWindow && identity is not null && identity.Role != ClientWindowRole.Unknown
                     && (rect.Width < 280 || rect.Height < 200) && role != ClientWindowRole.Login)
                     role = identity.Role; // Parking dimensions cannot establish a login-to-main transition.
+                // Final TOCTOU verification before emitting candidate: ensure HWND is still live
+                // and belongs to the same PID we inspected (R10).
+                if (!NativeMethods.IsWindow(handle)) return true;
+                NativeMethods.GetWindowThreadProcessId(handle, out var verifiedPid);
+                if ((int)verifiedPid != processId) return true;
+
                 candidates.Add(new WindowCandidate(
                     handle,
                     processId,
@@ -206,6 +212,12 @@ public static class ClientWindowDiscovery
                     if (identity.Role != ClientWindowRole.Unknown
                         && (rect.Width < 280 || rect.Height < 200) && role != ClientWindowRole.Login)
                         role = identity.Role;
+                    // Final TOCTOU verification before emitting candidate: ensure HWND is still live
+                    // and belongs to the same PID we inspected (R10).
+                    if (!NativeMethods.IsWindow(handle)) continue;
+                    NativeMethods.GetWindowThreadProcessId(handle, out var verifiedChildPid);
+                    if ((int)verifiedChildPid != processId) continue;
+
                     candidates.Add(new WindowCandidate(
                         handle,
                         processId,
@@ -232,11 +244,21 @@ public static class ClientWindowDiscovery
         var selectedCandidates = includeHiddenProcessId.HasValue
             ? uniqueCandidates
             : uniqueCandidates.GroupBy(candidate => (candidate.Kind, candidate.ProcessId))
-                .Select(group => group
-                    .OrderByDescending(candidate => candidate.Role == ClientWindowRole.Main)
-                    .ThenByDescending(candidate => IsGenericMainTitle(candidate.WindowTitle))
-                    .ThenByDescending(candidate => candidate.PixelArea)
-                    .First());
+                .Select(group =>
+                {
+                    var ordered = group
+                        .OrderByDescending(candidate => candidate.Role == ClientWindowRole.Main)
+                        .ThenByDescending(candidate => IsGenericMainTitle(candidate.WindowTitle))
+                        .ThenByDescending(candidate => candidate.PixelArea)
+                        .ToArray();
+                    if (ordered.Length > 1)
+                    {
+                        DiagnosticLogService.WriteDebugEvent(
+                            () => $"discovery-duplicate-pid-dropped kind={ordered[0].Kind} count={ordered.Length - 1} keptClass={ordered[0].WindowClass}",
+                            ordered[0].ProcessId);
+                    }
+                    return ordered[0];
+                });
         PruneMetadataCaches();
         return selectedCandidates
             .OrderBy(candidate => candidate.Kind)
@@ -365,8 +387,8 @@ public static class ClientWindowDiscovery
     {
         if (string.IsNullOrWhiteSpace(processName)) return false;
         var normalized = processName.Trim().ToLowerInvariant();
-        return normalized is "whatsapp" or "whatsapp.root" or "whatsapp.native"
-            || normalized.StartsWith("whatsapp.", StringComparison.Ordinal);
+        // Explicit WhatsApp Desktop process whitelist instead of open prefix matching (T16).
+        return normalized is "whatsapp" or "whatsapp.root" or "whatsapp.native";
     }
 
     internal static bool IsPotentialClientProcess(int processId)

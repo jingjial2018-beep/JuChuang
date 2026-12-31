@@ -144,20 +144,26 @@ if ($gridRows.Count -lt 2 -or $gridRows[0].GetAttribute('Height') -ne 'Auto') {
     throw 'Settings content must use natural height'
 }
 $versionText = [string]$project.Project.PropertyGroup.Version
-if ($versionText -cnotmatch '^[0-9]+\.[0-9]+\.[0-9]+(-beta\.[0-9]+)?$') {
+if ($versionText -cnotmatch '^([0-9]+\.[0-9]+\.[0-9]+)(?:-beta\.([0-9]+))?$') {
     throw "Project version '$versionText' must be a valid semantic version (X.Y.Z or X.Y.Z-beta.N)"
 }
-$baseVersion = [version]($versionText -replace '-.*$', '')
-$minApprovedVersion = [version]'2.1.1'
-if ($baseVersion -lt $minApprovedVersion) {
+$baseVersion = [version]$Matches[1]
+$isPrerelease = -not [string]::IsNullOrEmpty($Matches[2])
+$minApprovedVersion = [version]'2.1.2'
+if ($baseVersion -lt $minApprovedVersion -or ($baseVersion -eq $minApprovedVersion -and $isPrerelease)) {
     throw "Project version '$versionText' regressed below approved baseline $minApprovedVersion"
 }
 $gitTags = @(git tag -l 'v[0-9]*.[0-9]*.[0-9]*' 2>$null | Where-Object { $_ -cmatch '^v[0-9]+\.[0-9]+\.[0-9]+$' })
 if ($gitTags.Count -gt 0) {
     $latestTagVersion = ($gitTags | ForEach-Object { [version]($_.Substring(1)) } | Sort-Object | Select-Object -Last 1)
-    if ($baseVersion -lt $latestTagVersion) {
+    Write-Host "Monotonicity check: project=$versionText vs latest official tag v$latestTagVersion"
+    if ($baseVersion -lt $latestTagVersion -or ($baseVersion -eq $latestTagVersion -and $isPrerelease)) {
         throw "Project version '$versionText' regressed below latest official tag v$latestTagVersion"
     }
+} elseif ($env:GITHUB_ACTIONS -eq 'true') {
+    throw 'No official vX.Y.Z git tags found in CI; checkout must include fetch-tags: true'
+} else {
+    Write-Warning 'No local vX.Y.Z git tags found; monotonicity checked against floor only.'
 }
 if ($settings.OuterXml -match 'ChangeLockPasswordButton|ChangeLockPassword_Click|隐私与安全') { throw 'Obsolete password settings UI remains' }
 if ($settings.OuterXml -notmatch 'DndAllDayHint') { throw 'Missing all-day DND hint' }

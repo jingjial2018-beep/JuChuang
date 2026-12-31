@@ -15,7 +15,7 @@ Windows 11 x64 原生微信 4.x & WhatsApp 多开窗口管理器 · 单层真嵌
 </p>
 
 <p>
-  <a href="https://github.com/jingjial2018-beep/JuChuang/releases/latest"><strong>最新正式版下载（v2.1.1）</strong></a>
+  <a href="https://github.com/jingjial2018-beep/JuChuang/releases/latest"><strong>最新正式版下载（v2.1.2）</strong></a>
   &nbsp;·&nbsp;
   <a href="https://github.com/jingjial2018-beep/JuChuang/releases">历史版本与更新日志</a>
   &nbsp;·&nbsp;
@@ -62,8 +62,8 @@ Windows 11 x64 原生微信 4.x & WhatsApp 多开窗口管理器 · 单层真嵌
 
 | 发布包 | 适用场景 |
 | --- | --- |
-| `JNest-v2.1.1-SelfContained-win-x64.zip` | 自带 .NET 运行时，绿色便携解压即用（推荐大多数用户） |
-| `JNest-v2.1.1-FrameworkDependent-win-x64.zip` | 体积更小，需本机已安装 .NET 10 Desktop Runtime x64 |
+| `JNest-v2.1.2-SelfContained-win-x64.zip` | 自带 .NET 运行时，绿色便携解压即用（推荐大多数用户） |
+| `JNest-v2.1.2-FrameworkDependent-win-x64.zip` | 体积更小，需本机已安装 .NET 10 Desktop Runtime x64 |
 
 ### 使用步骤
 
@@ -82,7 +82,7 @@ JNest 完全在本机离线运行：**不修改原生客户端、不注入 DLL�
 | :--- | :--- |
 | 仅通过标准 Win32 API 托管原生客户端主窗口位置、尺寸与置顶层级，退出或弹出时完整恢复为独立窗口。 | 绝不修改微信 / WhatsApp 主程序文件，绝不注入 DLL 或 Hook 聊天接口。 |
 | 仅在内存中采样已接入窗口导航栏角标小区域用于识别未读数字，截图绝不写入磁盘。 | 绝不读取聊天正文、消息数据库或朋友圈内容，绝不代点会话。 |
-| 为区分多开微信账号，仅按需读取当前账号本人资料行（昵称与头像）用于侧栏显示；密钥仅驻留内存并在使用后清零，临时解密副本受当前用户 ACL 保护且用后即删。 | 绝不联网上传任何账号资料、联系人、配置或使用遥测数据；识别失败自动回退通用名称，不影响窗口管理。 |
+| 为区分多开微信账号，仅按需读取当前账号本人资料行（昵称与头像）用于侧栏显示；密钥仅驻留内存并在使用后清零，临时解密副本受当前用户 ACL 保护且用后即删。本地配置文件 `%LocalAppData%\JuChuang\settings.json` 会保存账号标识键与自定义备注名以便下次排序，对外分享排查前请先脱敏。 | 绝不联网上传任何账号资料、联系人、配置或使用遥测数据；识别失败自动回退通用名称，不影响窗口管理。 |
 
 ## 系统要求与兼容性说明
 

@@ -241,16 +241,22 @@ public partial class App : Application
         {
             return;
         }
-        try
+        var locked = MainWindow is MainWindow lockedMgr && lockedMgr.IsSessionLocked;
+        if (!locked)
         {
-            ReleaseHostedWindows();
-        }
-        catch (Exception cleanupException)
-        {
-            LogException(cleanupException);
+            try
+            {
+                ReleaseHostedWindows();
+            }
+            catch (Exception cleanupException)
+            {
+                LogException(cleanupException);
+            }
         }
         MessageBox.Show(
-            $"JNest遇到异常，客户端窗口已尝试恢复到桌面。\n\n{e.Exception.Message}",
+            locked
+                ? "JNest 遇到异常，已记录诊断日志。为保护隐私，锁定状态下的客户端窗口保持隐藏。"
+                : "JNest 遇到异常，已尝试将客户端窗口恢复到桌面，详情请查看诊断日志。",
             "JNest",
             MessageBoxButton.OK,
             MessageBoxImage.Error);
@@ -287,7 +293,7 @@ public partial class App : Application
 
     private void ReleaseHostedWindows()
     {
-        if (MainWindow is MainWindow manager)
+        if (MainWindow is MainWindow manager && !manager.IsSessionLocked)
         {
             manager.ReleaseHostedWindowsForShutdown();
         }

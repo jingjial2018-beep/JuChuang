@@ -319,7 +319,7 @@ Run("Exit dialogs fit the owner monitor at multiple DPI scales", () =>
         Assert(ExitDialogLayout.ButtonWidth(size.Width) * 2 + ExitDialogLayout.ButtonGap(size.Width) + 36 <= size.Width,
             "two exit buttons exceed dialog width");
     }
-    Assert(ExitDialogLayout.ButtonWidth(420) == 104 && ExitDialogLayout.ButtonGap(420) == 32,
+    Assert(ExitDialogLayout.ButtonWidth(420) == 104 && ExitDialogLayout.ButtonGap(420) == 14,
         "standard dialog must use 104 DIP buttons and 32 DIP spacing");
     var narrow = ExitDialogLayout.Calculate(400, 700, 2, 2);
     Assert(narrow.Width <= 168 && ExitDialogLayout.StackButtons(narrow.Width)

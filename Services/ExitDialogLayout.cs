@@ -15,7 +15,7 @@ public static class ExitDialogLayout
         // WPF sizes are DIPs; Screen.WorkingArea is in physical pixels.
         // Never force a minimum larger than the current monitor's work area.
         var width = Math.Max(1, Math.Min(420, workWidthPixels / dpiScaleX - 32));
-        var height = Math.Max(1, Math.Min(226, workHeightPixels / dpiScaleY - 32));
+        var height = Math.Max(1, Math.Min(196, workHeightPixels / dpiScaleY - 32));
         return new ExitDialogSize(width, height);
     }
 
@@ -26,5 +26,5 @@ public static class ExitDialogLayout
             ? Math.Max(1, Math.Min(104, dialogWidth - 36))
             : Math.Min(104, (dialogWidth - 68) / 2);
 
-    public static double ButtonGap(double dialogWidth) => StackButtons(dialogWidth) ? 8 : 32;
+    public static double ButtonGap(double dialogWidth) => StackButtons(dialogWidth) ? 8 : 14;
 }

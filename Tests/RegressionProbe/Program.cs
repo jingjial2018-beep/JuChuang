@@ -595,12 +595,12 @@ internal static class Program
             root.Measure(new Size(window.Width, window.Height));
             root.Arrange(new Rect(0, 0, window.Width, window.Height));
             var outerRatio = window.Width / window.Height;
-            Assert(window.Width == 1180 && window.Height == 685,
-                $"main window dimensions are {window.Width}x{window.Height}, expected 1180x685 DIP");
-            Assert(Math.Abs(outerRatio - (1180.0 / 685.0)) < 0.001,
-                $"main window ratio is {outerRatio:F4}, expected 1.7226");
+            Assert(window.Width == 1190 && window.Height == 750,
+                $"main window dimensions are {window.Width}x{window.Height}, expected 1190x750 DIP");
+            Assert(Math.Abs(outerRatio - (1190.0 / 750.0)) < 0.001,
+                $"main window ratio is {outerRatio:F4}, expected 1.5867");
             var clientRatio = client.ActualWidth / client.ActualHeight;
-            Assert(clientRatio is > 1.35 and < 1.45,
+            Assert(clientRatio is > 1.24 and < 1.34,
                 $"native client ratio is {clientRatio:F4}; the outer frame did not preserve its workspace bounds");
             Assert(sidebar.Width.Value == 220, "the account sidebar lost its readable width");
         }
@@ -617,14 +617,14 @@ internal static class Program
             var sidebar = (System.Windows.Controls.ColumnDefinition)Field(window, "SidebarColumn")!;
             Call(window, "SidebarToggle_Click", window, new RoutedEventArgs());
             Assert(sidebar.Width.Value == 64, "sidebar did not collapse to the 64 DIP rail");
-            // Collapsing 220 -> 64 narrows the outer frame by 156 DIP (1180 -> 1024)
-            // so the hosted WeChat width stays unchanged at 960x685.
-            Assert(window.Width == 1024,
-                $"collapsed frame width is {window.Width}, expected 1024 DIP (client 960x685 preserved)");
+            // Collapsing 220 -> 64 narrows the outer frame by 156 DIP (1190 -> 1034)
+            // so the hosted WeChat width stays unchanged at 970x750.
+            Assert(window.Width == 1034,
+                $"collapsed frame width is {window.Width}, expected 1034 DIP (client 970x750 preserved)");
             Call(window, "SidebarToggle_Click", window, new RoutedEventArgs());
             Assert(sidebar.Width.Value == 220, "sidebar did not expand back to 220 DIP");
-            Assert(window.Width == 1180,
-                $"expanded frame width is {window.Width}, expected the restored 1180 DIP");
+            Assert(window.Width == 1190,
+                $"expanded frame width is {window.Width}, expected the restored 1190 DIP");
         }
         finally { CloseWithoutPrompt(window); }
         return Task.CompletedTask;
@@ -846,8 +846,8 @@ internal static class Program
             "normal exit button uses a different template from the About dialog");
         Assert(ReferenceEquals(danger.Style.BasedOn, shared),
             "danger exit button uses a different interaction template");
-        Assert(normal.Height == 40 && danger.Height == 40,
-            "exit dialog button height differs from the About dialog");
+        Assert(normal.Height == 36 && danger.Height == 36,
+            "exit dialog button height must be 36 DIP");
         return Task.CompletedTask;
     }
 
@@ -868,8 +868,8 @@ internal static class Program
                 var scroll = ((DockPanel)dialog.Content).Children.OfType<ScrollViewer>().Single();
                 var text = ((StackPanel)scroll.Content).Children.OfType<TextBlock>().ToArray();
                 Assert(text.Length == 2 && text.All(block =>
-                    block.TextAlignment == TextAlignment.Left && block.TextWrapping == TextWrapping.Wrap),
-                    "client exit text must wrap from a shared left edge");
+                    block.TextAlignment == TextAlignment.Center && block.TextWrapping == TextWrapping.Wrap),
+                    "client exit text must center-align cleanly with wrapping");
             }
             finally { dialog.Close(); }
         }

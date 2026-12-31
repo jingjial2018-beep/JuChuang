@@ -108,59 +108,89 @@ public partial class MainWindow
         var textGroup = new StackPanel
         {
             HorizontalAlignment = HorizontalAlignment.Center,
-            Width = Math.Min(Math.Max(buttonSpan, isClientConfirmation ? 304 : 352), Math.Max(1, width - 44)),
-            Margin = new Thickness(0, 4, 0, 8)
+            VerticalAlignment = VerticalAlignment.Center,
+            Width = Math.Min(Math.Max(buttonSpan, isClientConfirmation ? 356 : 368), Math.Max(1, width - 40)),
+            Margin = new Thickness(0, 2, 0, 10)
         };
         var textScroll = new ScrollViewer
         {
             Content = textGroup,
+            VerticalAlignment = VerticalAlignment.Center,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             Focusable = false
         };
         root.Children.Add(textScroll);
-        var textBrush = new SolidColorBrush(Color.FromRgb(0x17, 0x19, 0x1D));
+        var titleBrush = new SolidColorBrush(Color.FromRgb(0x11, 0x18, 0x27));
+        var prefixBrush = new SolidColorBrush(Color.FromRgb(0x34, 0x40, 0x54));
+        var bodyBrush = new SolidColorBrush(Color.FromRgb(0x66, 0x70, 0x85));
         textGroup.Children.Add(new TextBlock
         {
-            Text = lines[0], TextAlignment = TextAlignment.Left,
+            Text = lines[0], TextAlignment = TextAlignment.Center,
             TextWrapping = TextWrapping.Wrap,
             FontSize = 16, FontWeight = FontWeights.SemiBold, LineHeight = 24,
-            Foreground = textBrush,
-            Margin = new Thickness(0, 0, 0, 6)
+            Foreground = titleBrush,
+            Margin = new Thickness(0, 0, 0, isClientConfirmation ? 8 : 10)
         });
         if (lines.Length > 1)
         {
             var bodyText = isClientConfirmation ? lines[1].Replace("\n", "") : lines[1];
-            var bodyBlock = new TextBlock
-            {
-                TextAlignment = TextAlignment.Left,
-                TextWrapping = TextWrapping.Wrap,
-                FontSize = 13.5, LineHeight = 20,
-                Foreground = textBrush
-            };
             var bodyLines = bodyText.Split('\n');
-            for (var i = 0; i < bodyLines.Length; i++)
+            var hasColonList = !isClientConfirmation && bodyLines.Length > 1
+                && bodyLines.All(line => line.IndexOf('：') > 0);
+            if (hasColonList)
             {
-                if (i > 0) bodyBlock.Inlines.Add(new System.Windows.Documents.LineBreak());
-                var line = bodyLines[i];
-                var colonIndex = line.IndexOf('：');
-                if (!isClientConfirmation && colonIndex > 0)
+                var listGrid = new Grid { HorizontalAlignment = HorizontalAlignment.Center };
+                listGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                listGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                for (var i = 0; i < bodyLines.Length; i++)
                 {
-                    var prefix = line[..(colonIndex + 1)];
-                    var rest = line[(colonIndex + 1)..];
-                    bodyBlock.Inlines.Add(new System.Windows.Documents.Run(prefix)
+                    listGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+                    var line = bodyLines[i];
+                    var colonIndex = line.IndexOf('：');
+                    var prefixBlock = new TextBlock
                     {
+                        Text = line[..(colonIndex + 1)],
+                        FontSize = 13, LineHeight = 22,
                         FontWeight = FontWeights.SemiBold,
-                        Foreground = textBrush
-                    });
-                    bodyBlock.Inlines.Add(new System.Windows.Documents.Run(rest) { Foreground = textBrush });
+                        Foreground = prefixBrush,
+                        VerticalAlignment = VerticalAlignment.Top,
+                        Margin = new Thickness(0, 0, 2, i < bodyLines.Length - 1 ? 2 : 0)
+                    };
+                    var descBlock = new TextBlock
+                    {
+                        Text = line[(colonIndex + 1)..],
+                        FontSize = 13, LineHeight = 22,
+                        TextWrapping = TextWrapping.Wrap,
+                        Foreground = bodyBrush,
+                        VerticalAlignment = VerticalAlignment.Top,
+                        Margin = new Thickness(0, 0, 0, i < bodyLines.Length - 1 ? 2 : 0)
+                    };
+                    Grid.SetRow(prefixBlock, i);
+                    Grid.SetColumn(prefixBlock, 0);
+                    Grid.SetRow(descBlock, i);
+                    Grid.SetColumn(descBlock, 1);
+                    listGrid.Children.Add(prefixBlock);
+                    listGrid.Children.Add(descBlock);
                 }
-                else
-                {
-                    bodyBlock.Inlines.Add(new System.Windows.Documents.Run(line) { Foreground = textBrush });
-                }
+                textGroup.Children.Add(listGrid);
             }
-            textGroup.Children.Add(bodyBlock);
+            else
+            {
+                var bodyBlock = new TextBlock
+                {
+                    TextAlignment = isClientConfirmation ? TextAlignment.Center : TextAlignment.Left,
+                    TextWrapping = TextWrapping.Wrap,
+                    FontSize = 13, LineHeight = isClientConfirmation ? 20 : 22,
+                    Foreground = bodyBrush
+                };
+                for (var i = 0; i < bodyLines.Length; i++)
+                {
+                    if (i > 0) bodyBlock.Inlines.Add(new System.Windows.Documents.LineBreak());
+                    bodyBlock.Inlines.Add(new System.Windows.Documents.Run(bodyLines[i]) { Foreground = bodyBrush });
+                }
+                textGroup.Children.Add(bodyBlock);
+            }
         }
         return dialog;
     }
@@ -170,8 +200,8 @@ public partial class MainWindow
     {
         return new Button
         {
-            Content = label, Width = 112,
-            Height = 40, Margin = new Thickness(0),
+            Content = label, Width = 104,
+            Height = 36, Margin = new Thickness(0),
             Style = (Style)Application.Current.FindResource(
                 destructive ? "JNestDangerDialogButtonStyle" : "JNestDialogButtonStyle")
         };
@@ -180,8 +210,8 @@ public partial class MainWindow
     private bool ShowExitConfirmation(string name, int pid, int affected)
     {
         var dialog = CreateExitDialog("退出客户端",
-            $"确定退出“{name}”吗？\n关闭后该账号将停止运行，未发出的内容或传输中的文件可能中断。"
-            + (affected > 1 ? $"该进程关联的 {affected} 个账号项都会退出。" : ""), showWarning: false, isClientConfirmation: true);
+            $"确定退出“{name}”？\n退出后该账号将停止运行，未发送的内容可能丢失。"
+            + (affected > 1 ? $"该进程关联的 {affected} 个账号将一并退出。" : ""), showWarning: false, isClientConfirmation: true);
         var result = false;
         var stacked = ExitDialogLayout.StackButtons(dialog.Width);
         var buttons = new StackPanel { Orientation = stacked ? Orientation.Vertical : Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center };
@@ -203,7 +233,7 @@ public partial class MainWindow
     private ExitChoice ShowExitChoice()
     {
         var dialog = CreateExitDialog("退出 JNest",
-            "请选择退出方式\n仅退出 JNest：关闭本软件，已接入的客户端恢复为独立窗口继续运行\n全部退出：关闭本软件和所有已托管的客户端", showWarning: false);
+            "请选择退出方式\n仅 JNest：客户端恢复为独立窗口继续运行\n全部退出：关闭本软件及所有已接入客户端", showWarning: false);
         var result = ExitChoice.Cancel;
         var stacked = ExitDialogLayout.StackButtons(dialog.Width);
         var buttons = new StackPanel { Orientation = stacked ? Orientation.Vertical : Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center };
@@ -260,6 +290,7 @@ public partial class MainWindow
         var targets = groups.Select(group => group.First()).ToArray();
         ShowTemporaryStatus("正在退出客户端…", TimeSpan.FromHours(1));
         var validated = new List<(Process Process, IntPtr Handle)>();
+        var exitRequested = false;
         try
         {
             foreach (var entry in targets)
@@ -291,11 +322,12 @@ public partial class MainWindow
                 _exitingClientProcessIds.Add(target.Process.Id);
                 MarkProcessExitRequested(target.Process.Id);
             }
+            exitRequested = true;
             var exitTask = ExitBatchService.RunAsync(
                 validated.Select(target =>
                     (IExitProcessTarget)new SystemExitProcessTarget(target.Process, target.Handle)).ToArray(),
-                TimeSpan.FromMilliseconds(2500),
-                TimeSpan.FromSeconds(3));
+                TimeSpan.FromMilliseconds(5000),
+                TimeSpan.FromSeconds(4));
             // Every client receives WM_CLOSE before the shared grace window. A client
             // still alive afterwards is revalidated by PID/start time/HWND before Kill.
             // Reconcile against the original Process wrappers; never infer exit from a
@@ -345,10 +377,13 @@ public partial class MainWindow
         catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception
             or ArgumentException or System.UnauthorizedAccessException)
         {
-            ReconnectDiagnostics.Write($"exit all validation failed total={targets.Length} error={ex.GetType().Name}");
+            ReconnectDiagnostics.Write($"exit all failed phase={(exitRequested ? "execution" : "validation")} total={targets.Length} error={ex.GetType().Name}");
             ClearTemporaryStatus();
+            var detail = exitRequested
+                ? "全部退出执行过程中发生异常，部分客户端可能已收到退出请求。\nJNest 将保持运行，请检查客户端状态。\n"
+                : "全部退出未完成：进程身份验证失败，未请求结束任何进程。\nJNest 将保持运行，请检查客户端状态。\n";
             ShowOwnedMessageBox(
-                $"全部退出未完成：进程身份验证失败，未请求结束任何进程。\nJNest 将保持运行，请检查客户端状态。\n" + ex.Message,
+                detail + ex.Message,
                 "全部退出未完成", MessageBoxButton.OK, MessageBoxImage.Warning);
             return false;
         }

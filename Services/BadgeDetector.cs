@@ -26,15 +26,29 @@ internal sealed class BadgeDetector
     private static readonly TimeSpan CaptureRetryDelay = TimeSpan.FromSeconds(15);
     private readonly BadgeCaptureGate _captureGate = new();
 
-    internal async Task<BadgeCaptureAttempt> DetectAsync(IntPtr hwnd, ClientKind kind, int processId)
+    internal async Task<BadgeCaptureAttempt> DetectAsync(
+        IntPtr hwnd,
+        ClientKind kind,
+        int processId,
+        long processStartUtcTicks = 0)
     {
-        var start = _captureGate.TryBegin(hwnd, processId, DateTime.UtcNow);
+        var start = _captureGate.TryBegin(hwnd, processId, processStartUtcTicks, DateTime.UtcNow, out var captureId);
         if (start == BadgeCaptureStartResult.Degraded)
             return new BadgeCaptureAttempt(BadgeCaptureStatus.Degraded, null);
+        if (start == BadgeCaptureStartResult.ConcurrencyLimited)
+        {
+            DiagnosticLogService.WriteActivityEvent(
+                $"badge-capture-concurrency-limited inFlight={_captureGate.ActiveInFlightCount} streak={_captureGate.ConsecutiveConcurrencyLimits}",
+                processId);
+            if (_captureGate.ConsecutiveConcurrencyLimits >= 3)
+                return new BadgeCaptureAttempt(BadgeCaptureStatus.Degraded, null);
+            return new BadgeCaptureAttempt(BadgeCaptureStatus.Skipped, null);
+        }
         if (start != BadgeCaptureStartResult.Started)
             return new BadgeCaptureAttempt(BadgeCaptureStatus.Skipped, null);
 
         Task<BadgeCaptureAttempt>? captureTask = null;
+        var abandoned = false;
         try
         {
             captureTask = Task.Run(() => DetectCore(hwnd, kind));
@@ -46,19 +60,19 @@ internal sealed class BadgeDetector
             }
             else
             {
-                _captureGate.RecordHealthy(processId);
+                _captureGate.RecordHealthy(processId, processStartUtcTicks);
             }
             return attempt;
         }
         catch (TimeoutException)
         {
-            // WaitAsync bounds the caller, not the native PrintWindow call itself.
-            // Keep the HWND/PID in-flight gate until the worker really completes and
-            // degrade the process after repeated hangs so threads never accumulate (T7).
+            // Force-release the timed-out in-flight slot and mark this captureId abandoned
+            // so a permanently hung PrintWindow worker cannot freeze scanning forever (R2).
+            abandoned = true;
             _captureGate.Defer(hwnd, processId, DateTime.UtcNow + CaptureRetryDelay);
-            var newlyDegraded = _captureGate.RecordTimeout(processId);
+            var newlyDegraded = _captureGate.AbandonAndRecordTimeout(hwnd, processId, processStartUtcTicks, captureId);
             DiagnosticLogService.WriteActivityEvent(
-                $"badge-capture-timeout inFlight={_captureGate.ActiveInFlightCount} degraded={_captureGate.IsProcessDegraded(processId)}",
+                $"badge-capture-timeout inFlight={_captureGate.ActiveInFlightCount} degraded={_captureGate.IsProcessDegraded(processId, processStartUtcTicks)}",
                 processId);
             if (newlyDegraded)
             {
@@ -69,17 +83,20 @@ internal sealed class BadgeDetector
         }
         finally
         {
-            if (captureTask is null || captureTask.IsCompleted)
+            if (!abandoned)
             {
-                _captureGate.Complete(hwnd, processId);
-            }
-            else
-            {
-                _ = captureTask.ContinueWith(
-                    _ => _captureGate.Complete(hwnd, processId),
-                    CancellationToken.None,
-                    TaskContinuationOptions.ExecuteSynchronously,
-                    TaskScheduler.Default);
+                if (captureTask is null || captureTask.IsCompleted)
+                {
+                    _captureGate.Complete(hwnd, processId, captureId);
+                }
+                else
+                {
+                    _ = captureTask.ContinueWith(
+                        _ => _captureGate.Complete(hwnd, processId, captureId),
+                        CancellationToken.None,
+                        TaskContinuationOptions.ExecuteSynchronously,
+                        TaskScheduler.Default);
+                }
             }
         }
     }

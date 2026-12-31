@@ -17,7 +17,19 @@ public partial class MainWindow
     private static readonly TimeSpan BadgePollInterval = TimeSpan.FromMilliseconds(4000);
     private static readonly TimeSpan BadgeConfirmationDelay = TimeSpan.FromMilliseconds(450);
     private static readonly TimeSpan BadgeConfirmationMinGap = TimeSpan.FromMilliseconds(180);
-    private static readonly TimeSpan BadgeConfirmationWindow = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan BadgeConfirmationWindow = TimeSpan.FromSeconds(10);
+
+    private void ResetAccountBadgeAndNotificationState(ClientWindowEntry entry)
+    {
+        _badgeStableState.Remove(entry);
+        _queuedImmediateBadgeScans.Remove(entry);
+        _pendingBadgeRechecks.Remove(entry);
+        _recentBadgeScans.Remove(entry);
+        entry.AlertDisplayMode = AlertDisplayMode.None;
+        entry.MessageAlertCount = 0;
+        DismissAccountToast(entry);
+        UpdateTaskbarUnreadOverlay();
+    }
 
     private DispatcherTimer? _badgePollTimer;
     private readonly BadgeDetector _badgeDetector = new();
@@ -286,7 +298,8 @@ public partial class MainWindow
         var scannedExitVersion = GetProcessExitVersion(scannedProcessId);
         var observationVersion = entry.BadgeObservationVersion;
 
-        var capture = await _badgeDetector.DetectAsync(scannedHandle, entry.Kind, scannedProcessId);
+        var capture = await _badgeDetector.DetectAsync(
+            scannedHandle, entry.Kind, scannedProcessId, entry.ProcessStartUtcTicks ?? 0);
 
         // 截图期间账号可能退出、重新登录或重建 HWND。旧结果绝不能写入新账号。
         if (_isClosing || IsProcessExiting(scannedProcessId)
@@ -419,6 +432,9 @@ public partial class MainWindow
                 entry.AlertDisplayMode = AlertDisplayMode.Count;
                 break;
             case BadgeConfidenceLevel.Medium:
+                // WeChat navigation rail can surface non-chat red dots (e.g. Moments/Discover);
+                // suppress Medium-confidence dot alerts for WeChat to avoid false-positive unread noise,
+                // while retaining Dot display for WhatsApp (R9).
                 entry.MessageAlertCount = 0;
                 entry.AlertDisplayMode = entry.Kind == ClientKind.WeChat
                     ? AlertDisplayMode.None

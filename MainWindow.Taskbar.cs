@@ -13,22 +13,15 @@ public partial class MainWindow
     private static readonly ImageSource UnreadTaskbarOverlay = CreateUnreadTaskbarOverlay();
     private System.Drawing.Icon? _taskbarIconSmall;
     private System.Drawing.Icon? _taskbarIconLarge;
-    private Window? _taskbarAnchor;
-    private IntPtr _taskbarAnchorHandle;
-    private bool _anchorClosingByHost;
-    private bool _isAnchorMinimized;
-    private bool _wasMaximizedBeforeAnchorMinimize;
-    private bool _hasSavedShellPos;
-    private int _savedShellLeft;
-    private int _savedShellTop;
+    // Retained as IntPtr.Zero solely for read-only compatibility with MainWindow.NativeCaptionGuard.cs (T18/R12).
+    // Cleanup condition: remove once MainWindow.NativeCaptionGuard.cs is cleared for modification/removal.
+    private readonly IntPtr _taskbarAnchorHandle = IntPtr.Zero;
 
     private bool IsManagerMinimizedOrHidden
-        => _isAnchorMinimized || WindowState == WindowState.Minimized || !IsVisible;
+        => WindowState == WindowState.Minimized || !IsVisible;
 
     private IntPtr GetTaskbarWindowHandle()
-        => _taskbarAnchorHandle != IntPtr.Zero
-            ? _taskbarAnchorHandle
-            : new WindowInteropHelper(this).Handle;
+        => new WindowInteropHelper(this).Handle;
 
     private void InitializeTaskbarAnchor()
     {
@@ -39,136 +32,10 @@ public partial class MainWindow
         TaskbarItemInfo ??= new TaskbarItemInfo();
     }
 
-    private void HandleTaskbarAnchorStateChanged()
-    {
-        if (_taskbarAnchor is null || _isClosing) return;
-        if (_taskbarAnchor.WindowState == WindowState.Maximized)
-        {
-            _taskbarAnchor.WindowState = WindowState.Normal;
-        }
-        var isMinimized = _taskbarAnchor.WindowState == WindowState.Minimized;
-        if (isMinimized == _isAnchorMinimized) return;
-        _isAnchorMinimized = isMinimized;
-
-        var shellHandle = new WindowInteropHelper(this).Handle;
-        if (isMinimized)
-        {
-            _clockTimer.Stop();
-            WindowHost.HandleOwnerWindowStateChanged(true);
-            if (WindowState == WindowState.Maximized)
-            {
-                // Avoid SetWindowPos(-32000) on a WS_MAXIMIZE window, which can corrupt
-                // Windows 11 maximized work-area alignment or WPF RestoreBounds.
-                _wasMaximizedBeforeAnchorMinimize = true;
-                _hasSavedShellPos = false;
-                if (shellHandle != IntPtr.Zero)
-                    NativeMethods.ShowWindow(shellHandle, NativeMethods.SW_HIDE);
-                else
-                    Hide();
-            }
-            else if (shellHandle != IntPtr.Zero && NativeMethods.GetWindowRect(shellHandle, out var rect)
-                && rect.Left > -20000 && rect.Top > -20000)
-            {
-                // Park Normal MainWindow off-screen so WPF/DWM keeps its GPU surface warm:
-                // zero black flash and zero 1-frame lag on restore.
-                _wasMaximizedBeforeAnchorMinimize = false;
-                _savedShellLeft = rect.Left;
-                _savedShellTop = rect.Top;
-                _hasSavedShellPos = true;
-                NativeMethods.SetWindowPos(shellHandle, IntPtr.Zero, -32000, -32000, 0, 0,
-                    NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_NOZORDER);
-            }
-            else
-            {
-                _wasMaximizedBeforeAnchorMinimize = false;
-                Hide();
-            }
-            RefreshViewedBadgeEntry();
-            return;
-        }
-
-        if (!IsVisible) Show();
-        if (shellHandle != IntPtr.Zero)
-        {
-            if (_wasMaximizedBeforeAnchorMinimize)
-            {
-                _wasMaximizedBeforeAnchorMinimize = false;
-                NativeMethods.ShowWindow(shellHandle, NativeMethods.SW_SHOWNOACTIVATE);
-                NativeMethods.SetWindowPos(shellHandle, NativeMethods.HWND_TOP, 0, 0, 0, 0,
-                    NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE
-                    | NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_SHOWWINDOW);
-                if (WindowState != WindowState.Maximized) WindowState = WindowState.Maximized;
-            }
-            else if (_hasSavedShellPos)
-            {
-                NativeMethods.SetWindowPos(shellHandle, NativeMethods.HWND_TOP,
-                    _savedShellLeft, _savedShellTop, 0, 0,
-                    NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_SHOWWINDOW);
-                _hasSavedShellPos = false;
-            }
-            else
-            {
-                NativeMethods.SetWindowPos(shellHandle, NativeMethods.HWND_TOP, 0, 0, 0, 0,
-                    NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE
-                    | NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_SHOWWINDOW);
-            }
-        }
-        SyncTaskbarAnchorBounds();
-        WindowHost.HandleOwnerWindowStateChanged(false);
-        UpdateLocalClock();
-        _clockTimer.Start();
-        RefreshViewedBadgeEntry();
-        _ = Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.ContextIdle, new Action(() =>
-        {
-            if (_isClosing || _isAnchorMinimized) return;
-            SyncTaskbarAnchorBounds();
-            WindowHost.UpdateOverlayBounds();
-            if (_windowsUnlockRecoveryPending) QueueWindowsSessionUnlockRecovery();
-            if (IsJNestProtected)
-            {
-                Activate();
-                LockPasswordInput.Focus();
-            }
-            else if (GetTopmostHostedModal() is not null)
-            {
-                RestoreHostedModalFromUserClick();
-            }
-            else if (!_isTitleBarInteraction && !_exitChoicePending)
-            {
-                WindowHost.ActivateCurrentWindow();
-            }
-        }));
-    }
-
-    private void SyncTaskbarAnchorBounds(bool ignoreVisibility = false)
-    {
-        if (_taskbarAnchor is null || _taskbarAnchorHandle == IntPtr.Zero
-            || _isAnchorMinimized || (!ignoreVisibility && !IsVisible))
-        {
-            return;
-        }
-        var shellHandle = new WindowInteropHelper(this).Handle;
-        if (shellHandle == IntPtr.Zero || !NativeMethods.GetWindowRect(shellHandle, out var rect))
-        {
-            return;
-        }
-        NativeMethods.SetWindowPos(
-            _taskbarAnchorHandle,
-            IntPtr.Zero,
-            rect.Left,
-            rect.Top,
-            rect.Width,
-            rect.Height,
-            NativeMethods.SWP_NOZORDER | NativeMethods.SWP_NOACTIVATE);
-    }
+    private void SyncTaskbarAnchorBounds(bool ignoreVisibility = false) { }
 
     private void MinimizeManagerWindow()
     {
-        if (_taskbarAnchor is not null)
-        {
-            _taskbarAnchor.WindowState = WindowState.Minimized;
-            return;
-        }
         var hwnd = new WindowInteropHelper(this).Handle;
         if (hwnd != IntPtr.Zero && IsVisible)
         {
@@ -179,21 +46,7 @@ public partial class MainWindow
         WindowState = WindowState.Minimized;
     }
 
-    private void CloseTaskbarAnchor()
-    {
-        if (_taskbarAnchor is null) return;
-        _anchorClosingByHost = true;
-        try
-        {
-            _taskbarAnchor.Close();
-        }
-        catch
-        {
-            // Ignore shutdown races when closing the anchor window.
-        }
-        _taskbarAnchor = null;
-        _taskbarAnchorHandle = IntPtr.Zero;
-    }
+    private void CloseTaskbarAnchor() { }
 
     // Explicitly apply the same embedded app.ico to both native taskbar icon sizes.
     // Keep icon objects alive: WM_SETICON does not take ownership of their handles.
@@ -215,20 +68,24 @@ public partial class MainWindow
                 using var original = new System.Drawing.Icon(buffer);
                 _taskbarIconSmall = new System.Drawing.Icon(original, new System.Drawing.Size(16, 16));
 
-                // Optional custom large taskbar/Alt+Tab icon override (Assets\taskbar.ico).
-                var customTaskbarPath = Path.Combine(AppContext.BaseDirectory, "Assets", "taskbar.ico");
-                if (File.Exists(customTaskbarPath))
+                // Load large taskbar icon from embedded Assets/taskbar.ico resource with fallback to app.ico (T18).
+                try
                 {
-                    try
+                    var taskbarUri = new Uri("pack://application:,,,/Assets/taskbar.ico");
+                    using var taskbarStream = Application.GetResourceStream(taskbarUri)?.Stream;
+                    if (taskbarStream is not null)
                     {
-                        _taskbarIconLarge = new System.Drawing.Icon(customTaskbarPath);
+                        using var tbBuf = new MemoryStream();
+                        taskbarStream.CopyTo(tbBuf);
+                        tbBuf.Position = 0;
+                        _taskbarIconLarge = new System.Drawing.Icon(tbBuf);
                     }
-                    catch
+                    else
                     {
                         _taskbarIconLarge = new System.Drawing.Icon(original, new System.Drawing.Size(32, 32));
                     }
                 }
-                else
+                catch
                 {
                     _taskbarIconLarge = new System.Drawing.Icon(original, new System.Drawing.Size(32, 32));
                 }
@@ -262,12 +119,6 @@ public partial class MainWindow
     private void EnsureMainWindowTaskbarButton()
     {
         if (_isClosing) return;
-        if (_taskbarAnchor is not null && _taskbarAnchorHandle != IntPtr.Zero)
-        {
-            _taskbarAnchor.ShowInTaskbar = true;
-            EnsureTaskbarButtonStyle(_taskbarAnchorHandle);
-            return;
-        }
 
         ShowInTaskbar = true;
         var handle = new WindowInteropHelper(this).Handle;
@@ -293,9 +144,8 @@ public partial class MainWindow
     {
         if (_isClosing) return;
 
-        var target = _taskbarAnchor ?? this;
-        target.TaskbarItemInfo ??= new TaskbarItemInfo();
-        target.TaskbarItemInfo.Overlay = Entries.Any(entry =>
+        TaskbarItemInfo ??= new TaskbarItemInfo();
+        TaskbarItemInfo.Overlay = Entries.Any(entry =>
             entry.AlertDisplayMode == AlertDisplayMode.Count
             || (entry.Kind != ClientKind.WeChat && entry.AlertDisplayMode == AlertDisplayMode.Dot))
             ? UnreadTaskbarOverlay : null;

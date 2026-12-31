@@ -19,9 +19,11 @@ internal static class LockCredentialService
     private static byte[]? _salt;
     private static byte[]? _hash;
     private static int _failedAttempts;
+    private static int _consecutiveLockouts;
     private static long _retryAfterTickMs;
     private const int MaxFailedAttemptsBeforeCooldown = 5;
-    private const long CooldownDurationMs = 30_000;
+    private const long BaseCooldownDurationMs = 30_000;
+    private const long MaxCooldownDurationMs = 600_000;
 
     internal static bool IsConfigured
     {
@@ -126,8 +128,12 @@ internal static class LockCredentialService
         _failedAttempts++;
         if (_failedAttempts >= MaxFailedAttemptsBeforeCooldown)
         {
-            _retryAfterTickMs = Environment.TickCount64 + CooldownDurationMs;
+            // Exponential backoff across consecutive lockouts: 30s -> 60s -> 120s -> 240s -> 600s cap (T13).
+            var multiplier = 1L << Math.Min(_consecutiveLockouts, 4);
+            var cooldownMs = Math.Min(MaxCooldownDurationMs, BaseCooldownDurationMs * multiplier);
+            _retryAfterTickMs = Environment.TickCount64 + cooldownMs;
             _failedAttempts = 0;
+            _consecutiveLockouts++;
             return true;
         }
         return false;
@@ -136,6 +142,7 @@ internal static class LockCredentialService
     private static void ResetRateLimitCore()
     {
         _failedAttempts = 0;
+        _consecutiveLockouts = 0;
         _retryAfterTickMs = 0;
     }
 

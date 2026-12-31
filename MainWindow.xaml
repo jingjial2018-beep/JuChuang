@@ -11,8 +11,8 @@
         Title="JNest"
         Icon="Assets/taskbar.ico"
         ShowInTaskbar="True"
-        Width="1180"
-        Height="685"
+        Width="1190"
+        Height="750"
         MinWidth="920"
         MinHeight="560"
         WindowStartupLocation="CenterScreen"
@@ -590,7 +590,7 @@
 
                             <Button x:Name="ReattachEmptyStateButton" Content="重新嵌入窗口" Click="PopOutButton_Click"
                                     Visibility="Collapsed" HorizontalAlignment="Center"
-                                    Margin="0,26,0,0" Width="156" Height="38" Cursor="Hand"
+                                    Margin="0,26,0,0" Width="130" Height="36" Cursor="Hand"
                                     FontSize="13.5" FontWeight="SemiBold" Foreground="#FFFFFF"
                                     Background="#2573EC" BorderThickness="0"
                                     Focusable="False" FocusVisualStyle="{x:Null}">
@@ -601,7 +601,7 @@
                                 <Button.Template>
                                     <ControlTemplate TargetType="Button">
                                         <Border x:Name="BtnBorder" Background="{TemplateBinding Background}"
-                                                CornerRadius="10">
+                                                CornerRadius="9">
                                             <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
                                         </Border>
                                         <ControlTemplate.Triggers>

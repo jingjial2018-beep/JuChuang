@@ -6,6 +6,7 @@ namespace JuChuang.Models;
 /// </summary>
 public sealed class ClientLaunchContext
 {
+    private readonly object _gate = new();
     private readonly HashSet<int> _baselineProcessIds;
 
     public ClientLaunchContext(ClientKind kind, IEnumerable<int> baselineProcessIds)
@@ -25,27 +26,54 @@ public sealed class ClientLaunchContext
 
     public int? ClaimedProcessId { get; private set; }
 
+    public long? ClaimedProcessStartUtcTicks { get; private set; }
+
     public IntPtr ClaimedHandle { get; private set; }
 
     public void ExpectProcess(int processId)
     {
-        if (processId > 0)
+        if (processId <= 0) return;
+        lock (_gate)
         {
             ExpectedProcessId = processId;
         }
     }
 
     public bool CanClaim(ClientKind kind, int processId)
+    {
+        lock (_gate)
+        {
+            return CanClaimLocked(kind, processId);
+        }
+    }
+
+    public void Claim(int processId, IntPtr handle, long? processStartUtcTicks = null)
+    {
+        lock (_gate)
+        {
+            ClaimedProcessId = processId;
+            ClaimedHandle = handle;
+            ClaimedProcessStartUtcTicks = processStartUtcTicks;
+        }
+    }
+
+    public bool TryClaim(ClientKind kind, int processId, IntPtr handle, long? processStartUtcTicks = null)
+    {
+        lock (_gate)
+        {
+            if (!CanClaimLocked(kind, processId)) return false;
+            ClaimedProcessId = processId;
+            ClaimedHandle = handle;
+            ClaimedProcessStartUtcTicks = processStartUtcTicks;
+            return true;
+        }
+    }
+
+    private bool CanClaimLocked(ClientKind kind, int processId)
         => ClaimedProcessId is null
            && kind == Kind
            && processId > 0
            && (ExpectedProcessId is { } expected
                ? processId == expected
                : !_baselineProcessIds.Contains(processId));
-
-    public void Claim(int processId, IntPtr handle)
-    {
-        ClaimedProcessId = processId;
-        ClaimedHandle = handle;
-    }
 }

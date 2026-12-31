@@ -2,7 +2,7 @@
 
 正式版基线以 GitHub 最新正式 Release 及其 Git Tag 为准。运行中 DPI 切换不作为现有版本已修复功能。
 
-当前源码版本为 v2.1.1。
+当前源码版本为 v2.1.2。
 
 ## 任何修改源码之前
 1. 先读取 GitHub 最新**正式版** Release（`draft=false`, `prerelease=false`）及对应 Git Tag，核实 `stable` 基于该正式版，当前工程版本不得退回旧版；版本变化时更新此文档。
@@ -14,7 +14,7 @@
 - 不直接修改或强推 `stable`；开发分支独立提交并创建针对 `stable` 的 PR。
 - 合并前运行 Windows WPF Release 编译、ArchitectureProbe、BadgeProbe、RegressionProbe、设置字体检查和与改动对应的回归测试；原生窗口交互需要用户实机验收。
 - 用户未批准发布时，不创建正式 Tag、Release、安装包，亦不把未经验收的功能合入稳定源码。
-- 正式版发布通过且经用户验收后，同步 `stable` 到该正式版源码，保持 `stable` 与最新正式版本一致或仅有不影响程序的文档/CI 后续提交。禁止破坏正式版可追溯性。
+- 正式版发布通过且经用户验收后，同步 `stable` 到该正式版源码，保持 `stable` 与最新正式版本一致或仅有不影响程序的文档/CI 后续提交。禁止破坏正式版可追溯性（`publish-release.yml` 的 `republish` 仅作为最新正式版发布资产损坏时的罕见显式例外，必须经用户批准、严格要求源码领先旧 Tag 并核对 `confirm_version`，日常升级一律发新版本号）。
 - `stable` 是未来开发基线，不代表每次功能修改都可直接发布正式版。
 
 ## 保留与清理

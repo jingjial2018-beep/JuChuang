@@ -12,26 +12,22 @@ public sealed record WeChatAccountIdentity(
 
 public static class ClientMetadataService
 {
-    private static readonly TimeSpan MaxTimeMatchWindow = TimeSpan.FromMinutes(15);
-    private static readonly TimeSpan MinSeparationMargin = TimeSpan.FromMinutes(2);
+    // WeChat writes key_info.dat within seconds of launch; keep time-pairing strictly
+    // bounded to 2 minutes with a 20-second separation margin (T5 / R3).
+    private static readonly TimeSpan MaxTimeMatchWindow = TimeSpan.FromMinutes(2);
+    private static readonly TimeSpan MinSeparationMargin = TimeSpan.FromSeconds(20);
 
     public static IReadOnlyDictionary<int, WeChatAccountIdentity> ResolveWeChatAccounts(
         IEnumerable<WindowCandidate> candidates)
     {
+        // Only pair candidates that carry a verified ProcessStartUtcTicks; never fall back
+        // to bare PID lookup that could match a reused PID (R3).
         var processStarts = candidates
-            .Where(candidate => candidate.Kind == ClientKind.WeChat)
+            .Where(candidate => candidate.Kind == ClientKind.WeChat && candidate.ProcessStartUtcTicks.HasValue)
             .GroupBy(candidate => candidate.ProcessId)
-            .Select(group =>
-            {
-                var ticks = group.Select(c => c.ProcessStartUtcTicks).FirstOrDefault(t => t.HasValue);
-                if (ticks.HasValue)
-                {
-                    return ((int ProcessId, DateTime StartUtc)?)(group.Key, new DateTime(ticks.Value, DateTimeKind.Utc));
-                }
-                return TryGetProcessStart(group.Key);
-            })
-            .Where(item => item is not null)
-            .Select(item => item!.Value)
+            .Select(group => (
+                ProcessId: group.Key,
+                StartUtc: new DateTime(group.First().ProcessStartUtcTicks!.Value, DateTimeKind.Utc)))
             .OrderBy(item => item.StartUtc)
             .ToArray();
 
@@ -40,13 +36,11 @@ public static class ClientMetadataService
             return new Dictionary<int, WeChatAccountIdentity>();
         }
 
-        var accounts = FindLoginAccounts().ToList();
+        var accounts = FindLoginAccounts();
         var resolved = new Dictionary<int, WeChatAccountIdentity>();
 
-        // Time proximity is weak evidence only (T5): enforce a strict time window and
-        // unambiguous separation margin so stale login folders or near-simultaneous
-        // launches are never force-paired or swapped. Authoritative identity comes
-        // from Restart Manager ownership + SQLCipher key verification.
+        // First pass: find each process's unique unambiguous closest account within window.
+        var provisional = new List<(int ProcessId, WeChatAccountIdentity Account)>();
         foreach (var process in processStarts)
         {
             var ranked = accounts
@@ -61,19 +55,29 @@ public static class ClientMetadataService
                 .ThenBy(item => item.Account.Key, StringComparer.OrdinalIgnoreCase)
                 .ToList();
 
-            if (ranked.Count == 0)
-            {
-                continue;
-            }
-
+            if (ranked.Count == 0) continue;
             if (ranked.Count >= 2 && (ranked[1].Difference - ranked[0].Difference) < MinSeparationMargin)
             {
-                // Ambiguous within separation margin: leave unresolved rather than risking swap.
+                // Ambiguous among accounts for this process: leave unresolved.
                 continue;
             }
+            provisional.Add((process.ProcessId, ranked[0].Account));
+        }
 
-            resolved[process.ProcessId] = ranked[0].Account;
-            accounts.Remove(ranked[0].Account);
+        // Cross-process contention guard (R3): if two processes both point to the same
+        // account within the window, assign it to neither so neither gets a swapped hint.
+        var contendedKeys = provisional
+            .GroupBy(item => item.Account.Key, StringComparer.OrdinalIgnoreCase)
+            .Where(group => group.Count() > 1)
+            .Select(group => group.Key)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var (pid, account) in provisional)
+        {
+            if (!contendedKeys.Contains(account.Key))
+            {
+                resolved[pid] = account;
+            }
         }
 
         return resolved;
@@ -83,17 +87,15 @@ public static class ClientMetadataService
         int processId,
         long? processStartUtcTicks = null)
     {
-        var processStart = processStartUtcTicks.HasValue
-            ? (processId, new DateTime(processStartUtcTicks.Value, DateTimeKind.Utc))
-            : TryGetProcessStart(processId);
         var accounts = FindLoginAccounts();
-        if (processStart is null)
+        if (!processStartUtcTicks.HasValue)
         {
+            // Without verified process start ticks, do not rank by bare PID lookup (R3).
             return accounts;
         }
-
+        var startUtc = new DateTime(processStartUtcTicks.Value, DateTimeKind.Utc);
         return accounts
-            .OrderBy(account => (account.LastLoginUtc - processStart.Value.StartUtc).Duration())
+            .OrderBy(account => (account.LastLoginUtc - startUtc).Duration())
             .ThenBy(account => account.LastLoginUtc)
             .ThenBy(account => account.Key, StringComparer.OrdinalIgnoreCase)
             .ToArray();
