@@ -846,8 +846,8 @@ internal static class Program
             "normal exit button uses a different template from the About dialog");
         Assert(ReferenceEquals(danger.Style.BasedOn, shared),
             "danger exit button uses a different interaction template");
-        Assert(normal.Height == 40 && danger.Height == 40,
-            "exit dialog button height differs from the About dialog");
+        Assert(normal.Height == 36 && danger.Height == 36,
+            "exit dialog button height must be 36 DIP");
         return Task.CompletedTask;
     }
 
@@ -868,8 +868,8 @@ internal static class Program
                 var scroll = ((DockPanel)dialog.Content).Children.OfType<ScrollViewer>().Single();
                 var text = ((StackPanel)scroll.Content).Children.OfType<TextBlock>().ToArray();
                 Assert(text.Length == 2 && text.All(block =>
-                    block.TextAlignment == TextAlignment.Left && block.TextWrapping == TextWrapping.Wrap),
-                    "client exit text must wrap from a shared left edge");
+                    block.TextAlignment == TextAlignment.Center && block.TextWrapping == TextWrapping.Wrap),
+                    "client exit text must center-align cleanly with wrapping");
             }
             finally { dialog.Close(); }
         }

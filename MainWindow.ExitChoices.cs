@@ -108,8 +108,8 @@ public partial class MainWindow
         var textGroup = new StackPanel
         {
             HorizontalAlignment = HorizontalAlignment.Center,
-            Width = Math.Min(Math.Max(buttonSpan, isClientConfirmation ? 304 : 352), Math.Max(1, width - 44)),
-            Margin = new Thickness(0, 4, 0, 8)
+            Width = Math.Min(Math.Max(buttonSpan, isClientConfirmation ? 356 : 344), Math.Max(1, width - 44)),
+            Margin = new Thickness(0, 6, 0, 8)
         };
         var textScroll = new ScrollViewer
         {
@@ -119,24 +119,26 @@ public partial class MainWindow
             Focusable = false
         };
         root.Children.Add(textScroll);
-        var textBrush = new SolidColorBrush(Color.FromRgb(0x17, 0x19, 0x1D));
+        var titleBrush = new SolidColorBrush(Color.FromRgb(0x11, 0x18, 0x27));
+        var prefixBrush = new SolidColorBrush(Color.FromRgb(0x34, 0x40, 0x54));
+        var bodyBrush = new SolidColorBrush(Color.FromRgb(0x66, 0x70, 0x85));
         textGroup.Children.Add(new TextBlock
         {
-            Text = lines[0], TextAlignment = TextAlignment.Left,
+            Text = lines[0], TextAlignment = TextAlignment.Center,
             TextWrapping = TextWrapping.Wrap,
             FontSize = 16, FontWeight = FontWeights.SemiBold, LineHeight = 24,
-            Foreground = textBrush,
-            Margin = new Thickness(0, 0, 0, 6)
+            Foreground = titleBrush,
+            Margin = new Thickness(0, 0, 0, isClientConfirmation ? 8 : 10)
         });
         if (lines.Length > 1)
         {
             var bodyText = isClientConfirmation ? lines[1].Replace("\n", "") : lines[1];
             var bodyBlock = new TextBlock
             {
-                TextAlignment = TextAlignment.Left,
+                TextAlignment = isClientConfirmation ? TextAlignment.Center : TextAlignment.Left,
                 TextWrapping = TextWrapping.Wrap,
-                FontSize = 13.5, LineHeight = 20,
-                Foreground = textBrush
+                FontSize = 13, LineHeight = isClientConfirmation ? 20 : 22,
+                Foreground = bodyBrush
             };
             var bodyLines = bodyText.Split('\n');
             for (var i = 0; i < bodyLines.Length; i++)
@@ -151,13 +153,13 @@ public partial class MainWindow
                     bodyBlock.Inlines.Add(new System.Windows.Documents.Run(prefix)
                     {
                         FontWeight = FontWeights.SemiBold,
-                        Foreground = textBrush
+                        Foreground = prefixBrush
                     });
-                    bodyBlock.Inlines.Add(new System.Windows.Documents.Run(rest) { Foreground = textBrush });
+                    bodyBlock.Inlines.Add(new System.Windows.Documents.Run(rest) { Foreground = bodyBrush });
                 }
                 else
                 {
-                    bodyBlock.Inlines.Add(new System.Windows.Documents.Run(line) { Foreground = textBrush });
+                    bodyBlock.Inlines.Add(new System.Windows.Documents.Run(line) { Foreground = bodyBrush });
                 }
             }
             textGroup.Children.Add(bodyBlock);
@@ -170,8 +172,8 @@ public partial class MainWindow
     {
         return new Button
         {
-            Content = label, Width = 112,
-            Height = 40, Margin = new Thickness(0),
+            Content = label, Width = 104,
+            Height = 36, Margin = new Thickness(0),
             Style = (Style)Application.Current.FindResource(
                 destructive ? "JNestDangerDialogButtonStyle" : "JNestDialogButtonStyle")
         };
@@ -180,8 +182,8 @@ public partial class MainWindow
     private bool ShowExitConfirmation(string name, int pid, int affected)
     {
         var dialog = CreateExitDialog("退出客户端",
-            $"确定退出“{name}”吗？\n关闭后该账号将停止运行，未发出的内容或传输中的文件可能中断。"
-            + (affected > 1 ? $"该进程关联的 {affected} 个账号项都会退出。" : ""), showWarning: false, isClientConfirmation: true);
+            $"确定退出“{name}”？\n退出后该账号将停止运行，未发送的内容可能丢失。"
+            + (affected > 1 ? $"该进程关联的 {affected} 个账号将一并退出。" : ""), showWarning: false, isClientConfirmation: true);
         var result = false;
         var stacked = ExitDialogLayout.StackButtons(dialog.Width);
         var buttons = new StackPanel { Orientation = stacked ? Orientation.Vertical : Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center };
@@ -203,7 +205,7 @@ public partial class MainWindow
     private ExitChoice ShowExitChoice()
     {
         var dialog = CreateExitDialog("退出 JNest",
-            "请选择退出方式\n仅退出 JNest：关闭本软件，已接入的客户端恢复为独立窗口继续运行\n全部退出：关闭本软件和所有已托管的客户端", showWarning: false);
+            "请选择退出方式\n仅退出 JNest：客户端恢复为独立窗口继续运行\n全部退出：关闭本软件及所有已接入客户端", showWarning: false);
         var result = ExitChoice.Cancel;
         var stacked = ExitDialogLayout.StackButtons(dialog.Width);
         var buttons = new StackPanel { Orientation = stacked ? Orientation.Vertical : Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center };

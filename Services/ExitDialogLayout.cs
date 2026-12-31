@@ -26,5 +26,5 @@ public static class ExitDialogLayout
             ? Math.Max(1, Math.Min(104, dialogWidth - 36))
             : Math.Min(104, (dialogWidth - 68) / 2);
 
-    public static double ButtonGap(double dialogWidth) => StackButtons(dialogWidth) ? 8 : 32;
+    public static double ButtonGap(double dialogWidth) => StackButtons(dialogWidth) ? 8 : 14;
 }
