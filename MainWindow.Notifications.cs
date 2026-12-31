@@ -31,7 +31,8 @@ public partial class MainWindow
     private static readonly TimeSpan AccountToastLifetime = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan ToastActivationWindow = TimeSpan.FromMinutes(2);
     private const string AccountToastGroup = "jnest-account-messages";
-    private readonly Dictionary<ClientWindowEntry, (DateTime LastShownUtc, int LastUnreadCount)> _lastAccountToast = [];
+    private readonly Dictionary<ClientWindowEntry, DateTime> _lastAccountToast = [];
+    private readonly Dictionary<ClientWindowEntry, int> _lastAccountToastCount = [];
     private PendingToastActivation? _pendingToastActivation;
 
     private sealed record PendingToastActivation(string? Account, int ProcessId, long? ProcessStartUtcTicks,
@@ -252,6 +253,7 @@ public partial class MainWindow
         }
 
         if (entry is null) return;
+        InvalidateBadgeObservation(entry);
         StopTaskbarFlash();
         DismissAccountToast(entry);
         RequestSelectedBadgeCalibration(entry);
@@ -546,6 +548,7 @@ public partial class MainWindow
             foreach (var entry in Entries.ToArray())
                 DismissAccountToast(entry);
             _lastAccountToast.Clear();
+            _lastAccountToastCount.Clear();
         }
     }
 
@@ -563,6 +566,7 @@ public partial class MainWindow
     {
         // Dismissing a toast must not invalidate badge observation baselines (R9).
         _lastAccountToast.Remove(entry);
+        _lastAccountToastCount.Remove(entry);
         try
         {
             ToastNotificationManagerCompat.History.Remove(
@@ -671,10 +675,12 @@ public partial class MainWindow
     {
         var now = DateTime.UtcNow;
         var unreadCount = entry.MessageAlertCount;
+        var previousCount = _lastAccountToastCount.TryGetValue(entry, out var lastCount) ? lastCount : 0;
         if (_lastAccountToast.TryGetValue(entry, out var previous)
-            && now - previous.LastShownUtc < AccountToastCooldown
-            && unreadCount <= previous.LastUnreadCount) return;
-        _lastAccountToast[entry] = (now, unreadCount);
+            && now - previous < AccountToastCooldown
+            && unreadCount <= previousCount) return;
+        _lastAccountToast[entry] = now;
+        _lastAccountToastCount[entry] = unreadCount;
         var isProtected = IsJNestProtected;
         var channelLabel = entry.Kind == ClientKind.WhatsApp ? "WhatsApp" : "微信";
         var title = isProtected ? "JNest · 新消息" : $"{entry.DisplayName} · {channelLabel}";
@@ -739,6 +745,7 @@ public partial class MainWindow
         catch (Exception exception)
         {
             _lastAccountToast.Remove(entry);
+            _lastAccountToastCount.Remove(entry);
             DiagnosticLogService.WriteActivityEvent(
                 "toast-submit-failed-" + exception.GetType().Name, entry.ProcessId);
             // Native balloon tips can play an independent Windows sound. The
