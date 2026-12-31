@@ -34,7 +34,7 @@ internal readonly record struct BadgeCaptureAttempt(
 /// </summary>
 internal sealed class BadgeCaptureGate
 {
-    internal const int MaxGlobalInFlight = 2;
+    internal const int MaxGlobalInFlight = 4;
     internal const int ConsecutiveTimeoutsToDegrade = 3;
 
     private readonly object _sync = new();
