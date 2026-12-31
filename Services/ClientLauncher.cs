@@ -159,6 +159,73 @@ public static class ClientLauncher
 
     // 多开策略的每个失败点都会让调用方悄悄回退到普通启动；记录下是哪一步失败，
     // 否则用户反馈“多开不生效”时无从判断原因。
+    private static volatile bool _mutexDaclDegraded;
+    public static bool IsMutexDaclDegraded => _mutexDaclDegraded;
+
+    /// <summary>
+    /// Detects and clears a leftover single-ACE Everyone Deny (SYNCHRONIZE | MUTEX_MODIFY_STATE)
+    /// DACL on WeChat's instance mutex left behind if JNest crashed mid-launch (T6).
+    /// </summary>
+    public static bool RecoverStaleWeChatMutexDacl()
+    {
+        lock (MutexBypassLock)
+        {
+            var mutexHandle = IntPtr.Zero;
+            var sd = IntPtr.Zero;
+            try
+            {
+                mutexHandle = OpenExistingMutex(WeChatInstanceMutexName);
+                if (mutexHandle == IntPtr.Zero) return false;
+
+                var err = GetSecurityInfo(
+                    mutexHandle, SeKernelObject, DaclSecurityInformation,
+                    out _, out _, out var dacl, out _, out sd);
+                if (err != 0 || dacl == IntPtr.Zero) return false;
+
+                if (!IsStaleDenyEveryoneDacl(dacl)) return false;
+
+                // Clear the polluted Deny DACL by restoring an unrestricted null DACL so
+                // WeChat can open its mutex normally again.
+                var resetErr = SetSecurityInfo(
+                    mutexHandle, SeKernelObject, DaclSecurityInformation,
+                    IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+                if (resetErr == 0)
+                {
+                    _mutexDaclDegraded = false;
+                    DiagnosticLogService.WriteActivityEvent("mutex-dacl-stale-recovered");
+                    return true;
+                }
+
+                _mutexDaclDegraded = true;
+                DiagnosticLogService.WriteActivityEvent($"mutex-dacl-stale-recover-failed:{resetErr}");
+                return false;
+            }
+            catch (Exception ex)
+            {
+                DiagnosticLogService.WriteActivityEvent($"mutex-dacl-stale-recover-exception:{ex.GetType().Name}");
+                return false;
+            }
+            finally
+            {
+                if (sd != IntPtr.Zero) _ = LocalFree(sd);
+                if (mutexHandle != IntPtr.Zero) _ = CloseHandle(mutexHandle);
+            }
+        }
+    }
+
+    private static bool IsStaleDenyEveryoneDacl(IntPtr dacl)
+    {
+        var sizeInfo = new ACL_SIZE_INFORMATION();
+        if (!GetAclInformation(dacl, ref sizeInfo, (uint)Marshal.SizeOf<ACL_SIZE_INFORMATION>(), AclSizeInformationClass))
+            return false;
+        if (sizeInfo.AceCount != 1) return false;
+        if (!GetAce(dacl, 0, out var acePtr) || acePtr == IntPtr.Zero) return false;
+        var aceType = Marshal.ReadByte(acePtr, 0);
+        if (aceType != AccessDeniedAceType) return false;
+        var mask = unchecked((uint)Marshal.ReadInt32(acePtr, 4));
+        return mask == MutexSyncModifyAccess;
+    }
+
     private static WeChatLaunchResult? LogBypassFailure(string stage)
     {
         DiagnosticLogService.WriteActivityEvent($"mutex-bypass-failed:{stage}");
@@ -167,6 +234,19 @@ public static class ClientLauncher
 
     private static WeChatLaunchResult? TryStartWeChatWithMutexBypass(string executablePath, WeChatLaunchTrace? trace)
     {
+        if (_mutexDaclDegraded)
+        {
+            return LogBypassFailure("degraded-prior-restore-failure");
+        }
+
+        // First heal any stale Deny ACE left by a prior crash so we never snapshot
+        // a polluted DACL as originalDacl (T6).
+        RecoverStaleWeChatMutexDacl();
+        if (_mutexDaclDegraded)
+        {
+            return LogBypassFailure("degraded-after-recovery");
+        }
+
         lock (MutexBypassLock)
         {
         IntPtr mutexHandle = IntPtr.Zero;
@@ -258,8 +338,15 @@ public static class ClientLauncher
                 strategy: "MutexDacl+CreateProcessW",
                 trace: trace);
 
-            // 给 Weixin.exe 足够时间越过非常早期的单实例检查，然后恢复系统对象。
-            Thread.Sleep(1200);
+            // Wait dynamically for the new WeChat process to survive past early
+            // single-instance checks (or fail fast if it exited immediately) (T6).
+            var survived = WaitForBypassProcessSurvival(launchedResult.ProcessId, maxWaitMs: 2500);
+            if (!survived)
+            {
+                DiagnosticLogService.WriteActivityEvent(
+                    $"mutex-bypass-process-exited-early pid={launchedResult.ProcessId}");
+                throw new InvalidOperationException("新启动的微信进程在初始化阶段提前退出，请稍后重试。");
+            }
             return launchedResult;
         }
         catch (Exception exception)
@@ -329,11 +416,12 @@ public static class ClientLauncher
 
             if (restoreFailure != 0)
             {
+                _mutexDaclDegraded = true;
                 DiagnosticLogService.WriteActivityEvent($"mutex-bypass-restore-failed:{restoreFailure}");
                 if (!unwindingException)
                 {
                     throw new Win32Exception(unchecked((int)restoreFailure),
-                        "微信多开已启动，但单实例对象的访问控制未能恢复；请退出微信后重试。");
+                        "微信多开已启动，但单实例对象的访问控制未能恢复；已暂停自动多开重试，请退出微信后重试。");
                 }
             }
         }
@@ -605,6 +693,71 @@ public static class ClientLauncher
         IntPtr domainSid,
         IntPtr sid,
         ref uint cbSid);
+
+    private static bool WaitForBypassProcessSurvival(int processId, int maxWaitMs)
+    {
+        var sw = Stopwatch.StartNew();
+        const int minHoldMs = 600;
+        while (sw.ElapsedMilliseconds < maxWaitMs)
+        {
+            try
+            {
+                using var proc = Process.GetProcessById(processId);
+                if (proc.HasExited) return false;
+                if (sw.ElapsedMilliseconds >= minHoldMs && proc.MainWindowHandle != IntPtr.Zero)
+                {
+                    return true;
+                }
+            }
+            catch (ArgumentException)
+            {
+                return false;
+            }
+            catch
+            {
+                // Access denied or transient query error; keep waiting up to minHoldMs.
+            }
+            Thread.Sleep(80);
+            if (sw.ElapsedMilliseconds >= 1400)
+            {
+                // Past early single-instance mutex check and still alive.
+                try
+                {
+                    using var proc = Process.GetProcessById(processId);
+                    if (!proc.HasExited) return true;
+                }
+                catch (ArgumentException) { return false; }
+                catch { return true; }
+            }
+        }
+        return true;
+    }
+
+    private const int AclSizeInformationClass = 2;
+    private const byte AccessDeniedAceType = 1;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ACL_SIZE_INFORMATION
+    {
+        public uint AceCount;
+        public uint AclBytesInUse;
+        public uint AclBytesFree;
+    }
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetAclInformation(
+        IntPtr pAcl,
+        ref ACL_SIZE_INFORMATION pAclInformation,
+        uint nAclInformationLength,
+        int dwAclInformationClass);
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetAce(
+        IntPtr pAcl,
+        uint dwAceIndex,
+        out IntPtr pAce);
 
     [DllImport("advapi32.dll", SetLastError = true)]
     private static extern int GetLengthSid(IntPtr sid);

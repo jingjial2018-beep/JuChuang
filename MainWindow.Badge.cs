@@ -305,7 +305,12 @@ public partial class MainWindow
         {
             if (entry.BadgeObservationVersion == observationVersion)
                 DiscardPendingBadgeObservation(entry);
-            if (capture.Status == BadgeCaptureStatus.Unavailable)
+            if (capture.Status == BadgeCaptureStatus.Degraded)
+            {
+                DiagnosticLogService.WriteActivityEvent("badge-scan-degraded", scannedProcessId);
+                ShowTemporaryStatus("角标检测暂不可用", TimeSpan.FromSeconds(5));
+            }
+            else if (capture.Status == BadgeCaptureStatus.Unavailable)
                 DiagnosticLogService.WriteActivityEvent("badge-scan-unavailable", scannedProcessId);
             return;
         }

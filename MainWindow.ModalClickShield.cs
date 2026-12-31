@@ -240,5 +240,6 @@ public partial class MainWindow
         _modalClickShieldHwnd = IntPtr.Zero;
         _modalShieldPreviousProc = IntPtr.Zero;
         _modalShieldWindowProc = null;
+        _lastModalShieldBounds = default;
     }
 }

@@ -143,8 +143,21 @@ $gridRows = @($settings.SelectNodes("//*[local-name()='Grid.RowDefinitions']/*[l
 if ($gridRows.Count -lt 2 -or $gridRows[0].GetAttribute('Height') -ne 'Auto') {
     throw 'Settings content must use natural height'
 }
-if ($project.Project.PropertyGroup.Version -notin @('2.0.0', '2.0.1-beta.1', '2.0.1-beta.2', '2.0.1-beta.3', '2.0.2-beta.1', '2.0.2-beta.2', '2.0.2-beta.3', '2.0.2-beta.4', '2.0.2', '2.0.3-beta.1', '2.0.3-beta.2', '2.0.3-beta.3', '2.0.3-beta.4', '2.0.3', '2.0.4', '2.0.5', '2.0.6', '2.0.7', '2.0.8-beta.1', '2.0.8-beta.2', '2.0.8-beta.3', '2.0.8-beta.4', '2.0.8-beta.5', '2.0.8', '2.0.9-beta.1', '2.0.9-beta.2', '2.0.9-beta.3', '2.0.9-beta.4', '2.0.9', '2.1.0', '2.1.1')) {
-    throw 'Project must identify an approved stable or maintenance version'
+$versionText = [string]$project.Project.PropertyGroup.Version
+if ($versionText -cnotmatch '^[0-9]+\.[0-9]+\.[0-9]+(-beta\.[0-9]+)?$') {
+    throw "Project version '$versionText' must be a valid semantic version (X.Y.Z or X.Y.Z-beta.N)"
+}
+$baseVersion = [version]($versionText -replace '-.*$', '')
+$minApprovedVersion = [version]'2.1.1'
+if ($baseVersion -lt $minApprovedVersion) {
+    throw "Project version '$versionText' regressed below approved baseline $minApprovedVersion"
+}
+$gitTags = @(git tag -l 'v[0-9]*.[0-9]*.[0-9]*' 2>$null | Where-Object { $_ -cmatch '^v[0-9]+\.[0-9]+\.[0-9]+$' })
+if ($gitTags.Count -gt 0) {
+    $latestTagVersion = ($gitTags | ForEach-Object { [version]($_.Substring(1)) } | Sort-Object | Select-Object -Last 1)
+    if ($baseVersion -lt $latestTagVersion) {
+        throw "Project version '$versionText' regressed below latest official tag v$latestTagVersion"
+    }
 }
 if ($settings.OuterXml -match 'ChangeLockPasswordButton|ChangeLockPassword_Click|隐私与安全') { throw 'Obsolete password settings UI remains' }
 if ($settings.OuterXml -notmatch 'DndAllDayHint') { throw 'Missing all-day DND hint' }

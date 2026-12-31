@@ -29,6 +29,8 @@ internal sealed class BadgeDetector
     internal async Task<BadgeCaptureAttempt> DetectAsync(IntPtr hwnd, ClientKind kind, int processId)
     {
         var start = _captureGate.TryBegin(hwnd, processId, DateTime.UtcNow);
+        if (start == BadgeCaptureStartResult.Degraded)
+            return new BadgeCaptureAttempt(BadgeCaptureStatus.Degraded, null);
         if (start != BadgeCaptureStartResult.Started)
             return new BadgeCaptureAttempt(BadgeCaptureStatus.Skipped, null);
 
@@ -42,14 +44,27 @@ internal sealed class BadgeDetector
                 _captureGate.Defer(hwnd, processId, DateTime.UtcNow + CaptureRetryDelay);
                 DiagnosticLogService.WriteActivityEvent("badge-window-hung", processId);
             }
+            else
+            {
+                _captureGate.RecordHealthy(processId);
+            }
             return attempt;
         }
         catch (TimeoutException)
         {
             // WaitAsync bounds the caller, not the native PrintWindow call itself.
-            // Keep the HWND/PID in-flight gate until the worker really completes.
+            // Keep the HWND/PID in-flight gate until the worker really completes and
+            // degrade the process after repeated hangs so threads never accumulate (T7).
             _captureGate.Defer(hwnd, processId, DateTime.UtcNow + CaptureRetryDelay);
-            DiagnosticLogService.WriteActivityEvent("badge-capture-timeout", processId);
+            var newlyDegraded = _captureGate.RecordTimeout(processId);
+            DiagnosticLogService.WriteActivityEvent(
+                $"badge-capture-timeout inFlight={_captureGate.ActiveInFlightCount} degraded={_captureGate.IsProcessDegraded(processId)}",
+                processId);
+            if (newlyDegraded)
+            {
+                DiagnosticLogService.WriteActivityEvent("badge-capture-degraded", processId);
+                return new BadgeCaptureAttempt(BadgeCaptureStatus.Degraded, null);
+            }
             return new BadgeCaptureAttempt(BadgeCaptureStatus.TimedOut, null);
         }
         finally
@@ -81,12 +96,11 @@ internal sealed class BadgeDetector
                 || rect.Width <= 0 || rect.Height <= 0)
                 return new BadgeCaptureAttempt(BadgeCaptureStatus.Unavailable, null);
 
-            using var bitmap = Capture(hwnd, rect.Width, rect.Height);
-            if (bitmap is null)
-                return new BadgeCaptureAttempt(BadgeCaptureStatus.Unavailable, null);
-
             var dpi = NativeMethods.GetDpiForWindow(hwnd);
             var dpiScale = dpi > 0 ? Math.Clamp(dpi / 96.0, 0.75, 4.0) : 1.0;
+            using var bitmap = CaptureStrip(hwnd, rect.Width, rect.Height, kind, dpiScale);
+            if (bitmap is null)
+                return new BadgeCaptureAttempt(BadgeCaptureStatus.Unavailable, null);
             // Optional diagnostics: only numeric OCR/rectangle metadata; no pixels,
             // message content, contact names or account identifiers are recorded.
             var trace = BadgeDiagnosticEnabled ? new StringBuilder() : null;
@@ -151,7 +165,7 @@ internal sealed class BadgeDetector
             }
             finally
             {
-                System.Buffers.ArrayPool<byte>.Shared.Return(pixels);
+                System.Buffers.ArrayPool<byte>.Shared.Return(pixels, clearArray: true);
             }
         }
         finally
@@ -160,14 +174,22 @@ internal sealed class BadgeDetector
         }
     }
 
-    private static Bitmap? Capture(IntPtr hwnd, int width, int height)
+    /// <summary>
+    /// Captures only the upper-left navigation strip rather than allocating a full-window
+    /// bitmap (~100 MB cap) so chat-list pixels are never allocated or retained (T8).
+    /// </summary>
+    private static Bitmap? CaptureStrip(IntPtr hwnd, int windowWidth, int windowHeight, ClientKind kind, double dpiScale)
     {
-        if (width <= 0 || height <= 0 || width > 5000 || height > 5000)
+        if (windowWidth <= 0 || windowHeight <= 0 || windowWidth > 5000 || windowHeight > 5000)
         {
             return null;
         }
 
-        var bitmap = new Bitmap(width, height, PixelFormat.Format32bppArgb);
+        var region = GetSearchRegion(windowWidth, windowHeight, kind, dpiScale);
+        var stripWidth = Math.Clamp(region.Right + 4, 1, windowWidth);
+        var stripHeight = Math.Clamp(region.Bottom + (int)Math.Ceiling(128 * dpiScale) + 4, 1, windowHeight);
+
+        var bitmap = new Bitmap(stripWidth, stripHeight, PixelFormat.Format32bppArgb);
         try
         {
             bool captured;
@@ -176,6 +198,7 @@ internal sealed class BadgeDetector
                 var hdc = graphics.GetHdc();
                 try
                 {
+                    _ = IntersectClipRect(hdc, 0, 0, stripWidth, stripHeight);
                     captured = NativeMethods.PrintWindow(hwnd, hdc, NativeMethods.PW_RENDERFULLCONTENT);
                 }
                 finally
@@ -198,6 +221,9 @@ internal sealed class BadgeDetector
             return null;
         }
     }
+
+    [DllImport("gdi32.dll")]
+    private static extern int IntersectClipRect(IntPtr hdc, int left, int top, int right, int bottom);
 
     private static BadgeResult? DetectPixels(
         byte[] pixels,
@@ -315,8 +341,8 @@ internal sealed class BadgeDetector
     private static RelativeRegion GetSearchRegion(int width, int height,
         ClientKind kind, double dpiScale)
         => kind == ClientKind.WeChat
-            ? RelativeRegion.CreateLogicalPixels(width, height, dpiScale, 12, 165, 48, 264)
-            : RelativeRegion.CreateLogicalPixels(width, height, dpiScale, 18, 180, 38, 235);
+            ? RelativeRegion.CreateLogicalPixels(width, height, dpiScale, 12, 120, 48, 264)
+            : RelativeRegion.CreateLogicalPixels(width, height, dpiScale, 18, 128, 38, 235);
 
     // PrintWindow may succeed before the client paints its contents. A flat
     // navigation strip in either theme cannot prove that the badge cleared.
@@ -464,8 +490,8 @@ internal sealed class BadgeDetector
         }
         finally
         {
-            System.Buffers.ArrayPool<bool>.Shared.Return(badgeMask);
-            System.Buffers.ArrayPool<bool>.Shared.Return(visited);
+            System.Buffers.ArrayPool<bool>.Shared.Return(badgeMask, clearArray: true);
+            System.Buffers.ArrayPool<bool>.Shared.Return(visited, clearArray: true);
         }
     }
 

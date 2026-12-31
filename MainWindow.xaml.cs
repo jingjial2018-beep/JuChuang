@@ -607,6 +607,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         }
 
         StartupService.RefreshIfEnabled();
+        _ = Task.Run(ClientLauncher.RecoverStaleWeChatMutexDacl);
 
         if (IsJNestProtected)
         {
@@ -659,8 +660,6 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
     private void Window_Closing(object? sender, CancelEventArgs e)
     {
-        StartupService.RefreshIfEnabled();
-
         if (IsJNestProtected)
         {
             // A normal or tray close cannot bypass the lock. In particular, never
@@ -766,8 +765,6 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     /// </summary>
     private async Task TryScanAndAttachAsync()
     {
-        StartupService.RefreshIfEnabled();
-
         if (IsJNestProtected) return;
         // 失败后不再追加“补扫”：ScanAndAttachAsync 在 finally 中释放扫描锁，5 秒周期的
         // 扫描定时器会自然重新发现窗口状态；额外补扫在持续失败时只会让失败次数和负载翻倍。
@@ -1221,9 +1218,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
             foreach (var discoveredCandidate in candidates)
             {
-                StartupService.RefreshIfEnabled();
-
-        if (IsJNestProtected) return;
+                if (IsJNestProtected) return;
                 var candidate = discoveredCandidate;
                 var existingEntry = Entries.FirstOrDefault(entry => entry.Handle == candidate.Handle);
                 // Current window size is not a reliable login signal after WPF
@@ -1855,8 +1850,6 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
     private void ShowSelectedEntry()
     {
-        StartupService.RefreshIfEnabled();
-
         if (IsJNestProtected) return;
         var entry = SelectedEntry;
         if (entry is null)
@@ -2663,7 +2656,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             // Resolve ownership first, and quarantine conflicting live claims at commit.
             resolution = await Task.Run(() =>
                 {
-                    var candidates = ClientMetadataService.RankWeChatAccountsForProcess(processId)
+                    var candidates = ClientMetadataService.RankWeChatAccountsForProcess(processId, entry.ProcessStartUtcTicks)
                         .OrderBy(account => preferredAccount is not null
                             && account.Key.Equals(preferredAccount.Key, StringComparison.OrdinalIgnoreCase) ? 0 : 1)
                         .ThenByDescending(account => account.LastLoginUtc)
@@ -3070,8 +3063,6 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
         // The in-window lock surface is fixed in place. Leave window-control
         // buttons interactive, but block dragging/double-click resizing.
-        StartupService.RefreshIfEnabled();
-
         if (IsJNestProtected)
         {
             e.Handled = true;
