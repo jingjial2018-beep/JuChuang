@@ -2017,7 +2017,9 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             try
             {
                 if (_isClosing || IsJNestProtected || _allExitInProgress) return;
-                result = await ScanClientsCoreAsync();
+                // 用户手动点击“扫描客户端”时，也重新发现之前弹出后从侧栏移除的独立窗口，
+                // 并保持“独立窗口”状态不强行抢占嵌入。
+                result = await ScanClientsCoreAsync(includeRemoved: true);
             }
             finally
             {
@@ -2131,6 +2133,17 @@ public partial class MainWindow : Window, INotifyPropertyChanged
                     continue;
 
                 entry = CreateEntry(candidate);
+                var wasDismissed = _dismissedWindowHandles.Remove(candidate.Handle);
+                var candidateStart = candidate.ProcessStartUtcTicks ?? TryGetProcessStartUtcTicks(candidate.ProcessId);
+                if (candidateStart is { } removedStart
+                    && _removedDetachedProcesses.Remove((candidate.ProcessId, removedStart)))
+                {
+                    wasDismissed = true;
+                }
+                if (wasDismissed)
+                {
+                    entry.IsManuallyDetached = true;
+                }
                 entry.Status = "独立窗口";
                 Entries.Add(entry);
                 newCount++;

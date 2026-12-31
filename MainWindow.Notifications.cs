@@ -687,8 +687,8 @@ public partial class MainWindow
         var body = isProtected
             ? "解锁 JNest 后查看"
             : unreadCount > 0
-                ? $"有 {unreadCount} 条未读消息 · 点击快速切换"
-                : "收到新消息 · 点击快速切换";
+                ? $"有 {unreadCount} 条未读消息"
+                : "收到新消息";
         try
         {
             var toast = new ToastContentBuilder()
