@@ -28,35 +28,53 @@ internal readonly record struct BadgeCaptureAttempt(
 
 /// <summary>
 /// Prevents repeated capture attempts for a client window while a native capture
-/// is still running or during the cooldown after a timeout/unresponsive window,
-/// enforces a global concurrency cap so hung PrintWindow threads cannot accumulate,
-/// and degrades processes that repeatedly time out (T7).
+/// is still running or during cooldown, enforces a global concurrency cap, force-releases
+/// timed-out/abandoned slots so hung workers cannot permanently freeze scanning, and
+/// tracks recoverable per-process-instance degradation keyed by (PID, StartUtcTicks) (T7 / R2).
 /// </summary>
 internal sealed class BadgeCaptureGate
 {
     internal const int MaxGlobalInFlight = 4;
     internal const int ConsecutiveTimeoutsToDegrade = 3;
+    private const int MaxTrackedProcesses = 64;
 
     private readonly object _sync = new();
-    private readonly HashSet<(IntPtr Handle, int ProcessId)> _inFlight = [];
+    private readonly Dictionary<(IntPtr Handle, int ProcessId), long> _inFlight = [];
     private readonly Dictionary<(IntPtr Handle, int ProcessId), DateTime> _retryAfterUtc = [];
-    private readonly Dictionary<int, int> _consecutiveTimeoutsByPid = [];
-    private readonly HashSet<int> _degradedPids = [];
+    private readonly Dictionary<(int ProcessId, long StartTicks), int> _consecutiveTimeouts = [];
+    private readonly HashSet<(int ProcessId, long StartTicks)> _degradedProcesses = [];
     private readonly List<(IntPtr Handle, int ProcessId)> _expiredScratch = [];
+    private long _nextCaptureId;
+    private int _consecutiveConcurrencyLimits;
 
     internal int ActiveInFlightCount
     {
         get { lock (_sync) return _inFlight.Count; }
     }
 
-    internal bool IsProcessDegraded(int processId)
+    internal int ConsecutiveConcurrencyLimits
     {
-        lock (_sync) return _degradedPids.Contains(processId);
+        get { lock (_sync) return _consecutiveConcurrencyLimits; }
+    }
+
+    internal bool IsProcessDegraded(int processId, long processStartUtcTicks = 0)
+    {
+        lock (_sync) return _degradedProcesses.Contains((processId, processStartUtcTicks));
     }
 
     internal BadgeCaptureStartResult TryBegin(IntPtr handle, int processId, DateTime nowUtc)
+        => TryBegin(handle, processId, 0, nowUtc, out _);
+
+    internal BadgeCaptureStartResult TryBegin(
+        IntPtr handle,
+        int processId,
+        long processStartUtcTicks,
+        DateTime nowUtc,
+        out long captureId)
     {
+        captureId = 0;
         var key = (handle, processId);
+        var procKey = (processId, processStartUtcTicks);
         lock (_sync)
         {
             if (_retryAfterUtc.Count > 0)
@@ -73,20 +91,25 @@ internal sealed class BadgeCaptureGate
                 _expiredScratch.Clear();
             }
 
-            if (processId > 0 && _degradedPids.Contains(processId))
+            if (processId > 0 && _degradedProcesses.Contains(procKey))
                 return BadgeCaptureStartResult.Degraded;
 
-            if (_inFlight.Contains(key))
+            if (_inFlight.ContainsKey(key))
                 return BadgeCaptureStartResult.AlreadyRunning;
 
             if (_retryAfterUtc.TryGetValue(key, out var retryAfter) && retryAfter > nowUtc)
                 return BadgeCaptureStartResult.CoolingDown;
 
             if (_inFlight.Count >= MaxGlobalInFlight)
+            {
+                _consecutiveConcurrencyLimits++;
                 return BadgeCaptureStartResult.ConcurrencyLimited;
+            }
 
+            _consecutiveConcurrencyLimits = 0;
             _retryAfterUtc.Remove(key);
-            _inFlight.Add(key);
+            captureId = ++_nextCaptureId;
+            _inFlight[key] = captureId;
             return BadgeCaptureStartResult.Started;
         }
     }
@@ -104,27 +127,44 @@ internal sealed class BadgeCaptureGate
         }
     }
 
-    internal bool RecordTimeout(int processId)
+    /// <summary>
+    /// Force-releases a timed-out in-flight slot (abandoned worker) and records a timeout
+    /// against the process instance. Late completion of the abandoned captureId is ignored (R2).
+    /// </summary>
+    internal bool AbandonAndRecordTimeout(
+        IntPtr handle,
+        int processId,
+        long processStartUtcTicks,
+        long captureId)
     {
-        if (processId <= 0) return false;
+        var key = (handle, processId);
+        var procKey = (processId, processStartUtcTicks);
         lock (_sync)
         {
-            var next = _consecutiveTimeoutsByPid.TryGetValue(processId, out var current) ? current + 1 : 1;
-            _consecutiveTimeoutsByPid[processId] = next;
+            if (_inFlight.TryGetValue(key, out var activeId) && activeId == captureId)
+            {
+                _inFlight.Remove(key);
+            }
+            if (processId <= 0) return false;
+            PruneProcessMapsIfNeededLocked();
+            var next = _consecutiveTimeouts.TryGetValue(procKey, out var current) ? current + 1 : 1;
+            _consecutiveTimeouts[procKey] = next;
             if (next >= ConsecutiveTimeoutsToDegrade)
             {
-                return _degradedPids.Add(processId);
+                return _degradedProcesses.Add(procKey);
             }
             return false;
         }
     }
 
-    internal void RecordHealthy(int processId)
+    internal void RecordHealthy(int processId, long processStartUtcTicks = 0)
     {
         if (processId <= 0) return;
+        var procKey = (processId, processStartUtcTicks);
         lock (_sync)
         {
-            _consecutiveTimeoutsByPid.Remove(processId);
+            _consecutiveTimeouts.Remove(procKey);
+            _degradedProcesses.Remove(procKey);
         }
     }
 
@@ -133,6 +173,30 @@ internal sealed class BadgeCaptureGate
         lock (_sync)
         {
             _inFlight.Remove((handle, processId));
+        }
+    }
+
+    internal void Complete(IntPtr handle, int processId, long captureId)
+    {
+        var key = (handle, processId);
+        lock (_sync)
+        {
+            if (_inFlight.TryGetValue(key, out var activeId) && activeId == captureId)
+            {
+                _inFlight.Remove(key);
+            }
+        }
+    }
+
+    private void PruneProcessMapsIfNeededLocked()
+    {
+        if (_consecutiveTimeouts.Count > MaxTrackedProcesses)
+        {
+            _consecutiveTimeouts.Clear();
+        }
+        if (_degradedProcesses.Count > MaxTrackedProcesses)
+        {
+            _degradedProcesses.Clear();
         }
     }
 }

@@ -260,6 +260,7 @@ public partial class MainWindow
         var targets = groups.Select(group => group.First()).ToArray();
         ShowTemporaryStatus("正在退出客户端…", TimeSpan.FromHours(1));
         var validated = new List<(Process Process, IntPtr Handle)>();
+        var exitRequested = false;
         try
         {
             foreach (var entry in targets)
@@ -291,6 +292,7 @@ public partial class MainWindow
                 _exitingClientProcessIds.Add(target.Process.Id);
                 MarkProcessExitRequested(target.Process.Id);
             }
+            exitRequested = true;
             var exitTask = ExitBatchService.RunAsync(
                 validated.Select(target =>
                     (IExitProcessTarget)new SystemExitProcessTarget(target.Process, target.Handle)).ToArray(),
@@ -345,10 +347,13 @@ public partial class MainWindow
         catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception
             or ArgumentException or System.UnauthorizedAccessException)
         {
-            ReconnectDiagnostics.Write($"exit all validation failed total={targets.Length} error={ex.GetType().Name}");
+            ReconnectDiagnostics.Write($"exit all failed phase={(exitRequested ? "execution" : "validation")} total={targets.Length} error={ex.GetType().Name}");
             ClearTemporaryStatus();
+            var detail = exitRequested
+                ? "全部退出执行过程中发生异常，部分客户端可能已收到退出请求。\nJNest 将保持运行，请检查客户端状态。\n"
+                : "全部退出未完成：进程身份验证失败，未请求结束任何进程。\nJNest 将保持运行，请检查客户端状态。\n";
             ShowOwnedMessageBox(
-                $"全部退出未完成：进程身份验证失败，未请求结束任何进程。\nJNest 将保持运行，请检查客户端状态。\n" + ex.Message,
+                detail + ex.Message,
                 "全部退出未完成", MessageBoxButton.OK, MessageBoxImage.Warning);
             return false;
         }

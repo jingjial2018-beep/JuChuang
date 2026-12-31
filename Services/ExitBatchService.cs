@@ -47,11 +47,34 @@ public static class ExitBatchService
         var uniqueTargets = targets.DistinctBy(target => target.ProcessId).ToArray();
         if (uniqueTargets.Length == 0) return Array.Empty<ExitProcessResult>();
 
+        var requestCtsList = uniqueTargets.Select(_ => new CancellationTokenSource()).ToArray();
         var requestTasks = uniqueTargets
-            .Select(target => Task.Run(target.RequestGracefulExit))
+            .Select((target, offset) =>
+            {
+                var token = requestCtsList[offset].Token;
+                return Task.Run(() =>
+                {
+                    if (token.IsCancellationRequested) return false;
+                    return target.RequestGracefulExit();
+                });
+            })
             .ToArray();
         var requestOutcomes = await Task.WhenAll(requestTasks.Select(
-            (task, index) => ObserveGracefulRequestAsync(task, uniqueTargets[index].ProcessId, operationTimeout)));
+            async (task, index) =>
+            {
+                var outcome = await ObserveGracefulRequestAsync(task, uniqueTargets[index].ProcessId, operationTimeout);
+                if (!outcome.Completed)
+                {
+                    try { requestCtsList[index].Cancel(); } catch { }
+                }
+                return outcome;
+            }));
+        for (var i = 0; i < requestCtsList.Length; i++)
+        {
+            var cts = requestCtsList[i];
+            if (requestTasks[i].IsCompleted) cts.Dispose();
+            else _ = requestTasks[i].ContinueWith(_ => cts.Dispose(), CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+        }
 
         var results = new ExitProcessResult?[uniqueTargets.Length];
         var gracefulRequested = new bool[uniqueTargets.Length];

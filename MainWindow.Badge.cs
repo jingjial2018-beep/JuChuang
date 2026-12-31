@@ -298,7 +298,8 @@ public partial class MainWindow
         var scannedExitVersion = GetProcessExitVersion(scannedProcessId);
         var observationVersion = entry.BadgeObservationVersion;
 
-        var capture = await _badgeDetector.DetectAsync(scannedHandle, entry.Kind, scannedProcessId);
+        var capture = await _badgeDetector.DetectAsync(
+            scannedHandle, entry.Kind, scannedProcessId, entry.ProcessStartUtcTicks ?? 0);
 
         // 截图期间账号可能退出、重新登录或重建 HWND。旧结果绝不能写入新账号。
         if (_isClosing || IsProcessExiting(scannedProcessId)
@@ -431,6 +432,9 @@ public partial class MainWindow
                 entry.AlertDisplayMode = AlertDisplayMode.Count;
                 break;
             case BadgeConfidenceLevel.Medium:
+                // WeChat navigation rail can surface non-chat red dots (e.g. Moments/Discover);
+                // suppress Medium-confidence dot alerts for WeChat to avoid false-positive unread noise,
+                // while retaining Dot display for WhatsApp (R9).
                 entry.MessageAlertCount = 0;
                 entry.AlertDisplayMode = entry.Kind == ClientKind.WeChat
                     ? AlertDisplayMode.None

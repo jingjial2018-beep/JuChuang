@@ -13,7 +13,8 @@ public partial class MainWindow
     private static readonly ImageSource UnreadTaskbarOverlay = CreateUnreadTaskbarOverlay();
     private System.Drawing.Icon? _taskbarIconSmall;
     private System.Drawing.Icon? _taskbarIconLarge;
-    // Retained as IntPtr.Zero for read-only compatibility with MainWindow.NativeCaptionGuard.cs (T18).
+    // Retained as IntPtr.Zero solely for read-only compatibility with MainWindow.NativeCaptionGuard.cs (T18/R12).
+    // Cleanup condition: remove once MainWindow.NativeCaptionGuard.cs is cleared for modification/removal.
     private readonly IntPtr _taskbarAnchorHandle = IntPtr.Zero;
 
     private bool IsManagerMinimizedOrHidden

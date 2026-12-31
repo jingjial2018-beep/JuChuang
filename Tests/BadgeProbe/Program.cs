@@ -60,6 +60,35 @@ var captureGatePassed =
 Console.WriteLine($"Badge capture gate isolation: {(captureGatePassed ? "PASS" : "FAIL")}");
 if (!captureGatePassed) failures.Add("badge capture in-flight and cooldown isolation");
 
+// R2: Abandoned timeout frees slot, triggers process-instance degradation at 3 timeouts,
+// recovers on RecordHealthy, and never leaks degradation across PID reuse.
+var r2Gate = new BadgeCaptureGate();
+var r2Now = new DateTime(2026, 12, 31, 10, 0, 0, DateTimeKind.Utc);
+var r2Hwnd = new IntPtr(9001);
+var r2Pid = 8800;
+var r2Start1 = 1000L;
+var r2Start2 = 2000L;
+var r2Begin1 = r2Gate.TryBegin(r2Hwnd, r2Pid, r2Start1, r2Now, out var r2Id1);
+var r2Deg1 = r2Gate.AbandonAndRecordTimeout(r2Hwnd, r2Pid, r2Start1, r2Id1);
+var r2SlotFreed = r2Gate.ActiveInFlightCount == 0;
+r2Gate.Complete(r2Hwnd, r2Pid, r2Id1); // late completion must be a no-op
+var r2Begin2 = r2Gate.TryBegin(r2Hwnd, r2Pid, r2Start1, r2Now.AddSeconds(20), out var r2Id2);
+var r2Deg2 = r2Gate.AbandonAndRecordTimeout(r2Hwnd, r2Pid, r2Start1, r2Id2);
+var r2Begin3 = r2Gate.TryBegin(r2Hwnd, r2Pid, r2Start1, r2Now.AddSeconds(40), out var r2Id3);
+var r2Deg3 = r2Gate.AbandonAndRecordTimeout(r2Hwnd, r2Pid, r2Start1, r2Id3);
+var r2BlockedWhileDegraded = r2Gate.TryBegin(r2Hwnd, r2Pid, r2Start1, r2Now.AddSeconds(60), out _) == BadgeCaptureStartResult.Degraded;
+var r2PidReuseAllowed = r2Gate.TryBegin(r2Hwnd, r2Pid, r2Start2, r2Now.AddSeconds(60), out var r2ReuseId) == BadgeCaptureStartResult.Started;
+r2Gate.Complete(r2Hwnd, r2Pid, r2ReuseId);
+r2Gate.RecordHealthy(r2Pid, r2Start1);
+var r2Recovered = r2Gate.TryBegin(r2Hwnd, r2Pid, r2Start1, r2Now.AddSeconds(65), out var r2RecId) == BadgeCaptureStartResult.Started;
+r2Gate.Complete(r2Hwnd, r2Pid, r2RecId);
+var r2Passed = r2Begin1 == BadgeCaptureStartResult.Started && !r2Deg1 && r2SlotFreed
+    && r2Begin2 == BadgeCaptureStartResult.Started && !r2Deg2
+    && r2Begin3 == BadgeCaptureStartResult.Started && r2Deg3
+    && r2BlockedWhileDegraded && r2PidReuseAllowed && r2Recovered;
+Console.WriteLine($"Badge capture gate R2 abandon/degrade/recover/PID-reuse: {(r2Passed ? "PASS" : "FAIL")}");
+if (!r2Passed) failures.Add("badge capture gate R2 abandon/degrade/recover/PID-reuse");
+
 // The shell/window activity event is a scan trigger, not proof of unread.
 // Protect no-badge baseline and transitions from spurious notifications.
 var notificationCases = new (string Name, BadgeResult? Previous, BadgeResult Current, bool Expected)[]

@@ -441,22 +441,14 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         AdjustFrameForSidebar(collapsing);
     }
 
-    // Collapse-only frame sizing. Collapsing narrows the frame until the
-    // hosted client is 1.50x as wide as it is tall (client height = frame
-    // height - 44 title - 32 status header - 32 status bar), so the client
-    // lands between the old full-shrink frame (too square) and the
-    // unstretched 1.66 width (too wide). The right edge stays anchored.
-    // Expanding restores the exact pre-collapse geometry, or re-adds the
-    // applied shrink when the user resized the window while collapsed.
-    // Only the toggle handler calls this: the maximize/restore path
-    // through SetSidebarCollapsed must never resize the frame.
+    // Collapse-only frame sizing (kept for RegressionProbe.SidebarCollapseFrame).
+    // Collapsing narrows the outer frame by 156 DIP (220 -> 64) so the hosted
+    // client workspace width stays unchanged. The right edge stays anchored.
     private void AdjustFrameForSidebar(bool collapsing)
     {
         if (WindowState != WindowState.Normal) return;
         if (collapsing)
         {
-            // Keep the hosted WeChat width (895 DIP) unchanged when collapsing the 220 DIP
-            // sidebar to the 64 DIP rail (156 DIP delta) so the frame narrows naturally.
             var newWidth = Math.Max(MinWidth, Width - 156);
             if (newWidth >= Width) { _collapsedAppliedWidth = 0; return; }
             _collapseRestoreWidth = Width;

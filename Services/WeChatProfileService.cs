@@ -963,7 +963,7 @@ public static partial class WeChatProfileService
             Path.Combine(documents, "WeChat Files")
         };
 
-        var candidates = new List<(DateTime ModifiedUtc, string Directory, string Database)>();
+        var candidates = new List<(bool IsExact, DateTime ModifiedUtc, string Directory, string Database)>();
         foreach (var root in roots.Distinct(StringComparer.OrdinalIgnoreCase))
         {
             if (!Directory.Exists(root))
@@ -984,8 +984,8 @@ public static partial class WeChatProfileService
             foreach (var directory in accountDirectories)
             {
                 var name = Path.GetFileName(directory);
-                if (!name.Equals(accountId, StringComparison.OrdinalIgnoreCase)
-                    && !name.StartsWith(accountId + "_", StringComparison.OrdinalIgnoreCase))
+                var isExact = name.Equals(accountId, StringComparison.OrdinalIgnoreCase);
+                if (!isExact && !name.StartsWith(accountId + "_", StringComparison.OrdinalIgnoreCase))
                 {
                     continue;
                 }
@@ -996,11 +996,15 @@ public static partial class WeChatProfileService
                     continue;
                 }
 
-                candidates.Add((File.GetLastWriteTimeUtc(contactDatabase), directory, contactDatabase));
+                candidates.Add((isExact, File.GetLastWriteTimeUtc(contactDatabase), directory, contactDatabase));
             }
         }
 
-        var selected = candidates.OrderByDescending(candidate => candidate.ModifiedUtc).FirstOrDefault();
+        // Prefer exact account-directory match over suffix-prefixed directories before falling back to recency (R10).
+        var selected = candidates
+            .OrderByDescending(candidate => candidate.IsExact)
+            .ThenByDescending(candidate => candidate.ModifiedUtc)
+            .FirstOrDefault();
         return selected.Database is null ? null : (selected.Directory, selected.Database);
     }
 
@@ -1409,6 +1413,7 @@ public static partial class WeChatProfileService
                     }
                     if (!VerifyPageHmac(macKey, page, pageNumber))
                     {
+                        DiagnosticLogService.WriteActivityEvent($"profile-hmac-mismatch-main page={pageNumber}");
                         throw new CryptographicException($"SQLCipher HMAC mismatch on page {pageNumber}.");
                     }
 
@@ -1573,6 +1578,11 @@ public static partial class WeChatProfileService
                 }
             }
 
+            if (!hasMacKey)
+            {
+                DiagnosticLogService.WriteActivityEvent("profile-wal-hmac-skipped-no-mackey");
+            }
+
             var header = new byte[walHeaderSize];
             if (ReadExact(input, header) < walHeaderSize)
             {
@@ -1654,6 +1664,7 @@ public static partial class WeChatProfileService
                     }
                     if (hasMacKey && !VerifyPageHmac(macKey, encryptedPage, pageNumber))
                     {
+                        DiagnosticLogService.WriteActivityEvent($"profile-hmac-mismatch-wal page={pageNumber}");
                         return new WalMergeResult(appliedFrames, outputModified, Failed: true);
                     }
 

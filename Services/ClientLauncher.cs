@@ -122,6 +122,12 @@ public static class ClientLauncher
         trace?.Record(hasExistingWeChat ? "existing-process-found" : "first-process");
         if (hasExistingWeChat)
         {
+            if (_mutexDaclDegraded)
+            {
+                DiagnosticLogService.WriteActivityEvent("wechat-launch-blocked-dacl-degraded");
+                throw new InvalidOperationException(
+                    "微信多开保护已降级（上次单实例互斥量访问控制未能恢复），已暂停自动重试启动；请先退出全部微信后重试。");
+            }
             var bypassResult = TryStartWeChatWithMutexBypass(executablePath, trace);
             if (bypassResult is not null)
             {
@@ -223,7 +229,22 @@ public static class ClientLauncher
         var aceType = Marshal.ReadByte(acePtr, 0);
         if (aceType != AccessDeniedAceType) return false;
         var mask = unchecked((uint)Marshal.ReadInt32(acePtr, 4));
-        return mask == MutexSyncModifyAccess;
+        if (mask != MutexSyncModifyAccess) return false;
+
+        // Verify the ACE SID is specifically WinWorldSid (Everyone) before touching the DACL (R4).
+        var everyoneSid = Marshal.AllocHGlobal(SecurityMaxSidSize);
+        try
+        {
+            uint sidSize = SecurityMaxSidSize;
+            if (!CreateWellKnownSid(WinWorldSid, IntPtr.Zero, everyoneSid, ref sidSize))
+                return false;
+            var aceSidPtr = IntPtr.Add(acePtr, 8);
+            return EqualSid(aceSidPtr, everyoneSid);
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(everyoneSid);
+        }
     }
 
     private static WeChatLaunchResult? LogBypassFailure(string stage)
@@ -758,6 +779,10 @@ public static class ClientLauncher
         IntPtr pAcl,
         uint dwAceIndex,
         out IntPtr pAce);
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool EqualSid(IntPtr pSid1, IntPtr pSid2);
 
     [DllImport("advapi32.dll", SetLastError = true)]
     private static extern int GetLengthSid(IntPtr sid);
