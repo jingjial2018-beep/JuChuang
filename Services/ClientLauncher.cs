@@ -340,11 +340,11 @@ public static class ClientLauncher
 
             // Wait dynamically for the new WeChat process to survive past early
             // single-instance checks (or fail fast if it exited immediately) (T6).
-            var survived = WaitForBypassProcessSurvival(launchedResult.ProcessId, maxWaitMs: 2500);
-            if (!survived)
+            if (launchedResult.ProcessId is int launchedPid
+                && !WaitForBypassProcessSurvival(launchedPid, maxWaitMs: 2500))
             {
                 DiagnosticLogService.WriteActivityEvent(
-                    $"mutex-bypass-process-exited-early pid={launchedResult.ProcessId}");
+                    $"mutex-bypass-process-exited-early pid={launchedPid}");
                 throw new InvalidOperationException("新启动的微信进程在初始化阶段提前退出，请稍后重试。");
             }
             return launchedResult;
