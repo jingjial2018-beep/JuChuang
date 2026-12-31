@@ -1048,7 +1048,7 @@ public sealed class ExternalWindowHost : HwndHost
                 // ~7px on left/right/bottom even under WS_CHILD), matching FocusWindow's
                 // nc_insets() expansion. Do NOT fall back to cached top-level state.Insets when
                 // MeasureChildNcInsets returns all-zero (zero-border clients like WhatsApp, T4).
-                var ins = MeasureChildNcInsets(_currentHandle);
+                var ins = GetChildHostInsets(_currentHandle);
                 var childX = -ins.Left;
                 var childY = -ins.Top;
                 var childW = Math.Max(1, hostRect.Width + ins.Left + ins.Right);
@@ -2051,7 +2051,7 @@ public sealed class ExternalWindowHost : HwndHost
             || !NativeMethods.GetWindowRect(handle, out var childRect))
             return false;
         if (state.CenterInHost) return false;
-        var ins = MeasureChildNcInsets(handle);
+        var ins = GetChildHostInsets(handle);
         var expectedW = Math.Max(1, hostRect.Width + ins.Left + ins.Right);
         var expectedH = Math.Max(1, hostRect.Height + ins.Top + ins.Bottom);
         if (Math.Abs(childRect.Width - expectedW) > 2 || Math.Abs(childRect.Height - expectedH) > 2)
@@ -2114,6 +2114,20 @@ public sealed class ExternalWindowHost : HwndHost
         }
         NativeMethods.SetWindowPos(popup, IntPtr.Zero, targetX, targetY, 0, 0,
             NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOZORDER | NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_ASYNCWINDOWPOS);
+    }
+
+    // Trim at least 5 DIP off the left edge of WS_CHILD windows so frameless clients
+    // (e.g. WeChat 4.x Qt) have their internal HTLEFT resize hotzone clipped outside
+    // the host container and never flash a horizontal <-> cursor on the sidebar seam.
+    private static HostInsets GetChildHostInsets(IntPtr handle)
+    {
+        var ins = MeasureChildNcInsets(handle);
+        var dpi = NativeMethods.GetDpiForWindow(handle);
+        var scale = dpi > 0 ? dpi / 96.0 : 1.0;
+        var minLeftTrimPx = (int)Math.Ceiling(5.0 * scale);
+        return ins.Left < minLeftTrimPx
+            ? ins with { Left = minLeftTrimPx }
+            : ins;
     }
 
     private static HostInsets MeasureChildNcInsets(IntPtr handle)
