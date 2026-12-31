@@ -12,14 +12,24 @@ public sealed record WeChatAccountIdentity(
 
 public static class ClientMetadataService
 {
+    private static readonly TimeSpan MaxTimeMatchWindow = TimeSpan.FromMinutes(15);
+    private static readonly TimeSpan MinSeparationMargin = TimeSpan.FromMinutes(2);
+
     public static IReadOnlyDictionary<int, WeChatAccountIdentity> ResolveWeChatAccounts(
         IEnumerable<WindowCandidate> candidates)
     {
         var processStarts = candidates
             .Where(candidate => candidate.Kind == ClientKind.WeChat)
-            .Select(candidate => candidate.ProcessId)
-            .Distinct()
-            .Select(TryGetProcessStart)
+            .GroupBy(candidate => candidate.ProcessId)
+            .Select(group =>
+            {
+                var ticks = group.Select(c => c.ProcessStartUtcTicks).FirstOrDefault(t => t.HasValue);
+                if (ticks.HasValue)
+                {
+                    return ((int ProcessId, DateTime StartUtc)?)(group.Key, new DateTime(ticks.Value, DateTimeKind.Utc));
+                }
+                return TryGetProcessStart(group.Key);
+            })
             .Where(item => item is not null)
             .Select(item => item!.Value)
             .OrderBy(item => item.StartUtc)
@@ -33,39 +43,49 @@ public static class ClientMetadataService
         var accounts = FindLoginAccounts().ToList();
         var resolved = new Dictionary<int, WeChatAccountIdentity>();
 
-        // Match in process-start order and consume each login record once. WeChat
-        // launches the instance shell before it writes key_info.dat, so a global
-        // minimum-distance match can swap two accounts that start within seconds of
-        // each other. The launch order preserves the instance-index ordering used by
-        // the desktop client and keeps each profile attached to its own window.
+        // Time proximity is weak evidence only (T5): enforce a strict time window and
+        // unambiguous separation margin so stale login folders or near-simultaneous
+        // launches are never force-paired or swapped. Authoritative identity comes
+        // from Restart Manager ownership + SQLCipher key verification.
         foreach (var process in processStarts)
         {
-            var match = accounts
+            var ranked = accounts
                 .Select(account => new
                 {
                     Account = account,
                     Difference = (account.LastLoginUtc - process.StartUtc).Duration()
                 })
+                .Where(item => item.Difference <= MaxTimeMatchWindow)
                 .OrderBy(item => item.Difference)
                 .ThenBy(item => item.Account.LastLoginUtc)
                 .ThenBy(item => item.Account.Key, StringComparer.OrdinalIgnoreCase)
-                .FirstOrDefault();
+                .ToList();
 
-            if (match is null)
+            if (ranked.Count == 0)
             {
                 continue;
             }
 
-            resolved[process.ProcessId] = match.Account;
-            accounts.Remove(match.Account);
+            if (ranked.Count >= 2 && (ranked[1].Difference - ranked[0].Difference) < MinSeparationMargin)
+            {
+                // Ambiguous within separation margin: leave unresolved rather than risking swap.
+                continue;
+            }
+
+            resolved[process.ProcessId] = ranked[0].Account;
+            accounts.Remove(ranked[0].Account);
         }
 
         return resolved;
     }
 
-    public static IReadOnlyList<WeChatAccountIdentity> RankWeChatAccountsForProcess(int processId)
+    public static IReadOnlyList<WeChatAccountIdentity> RankWeChatAccountsForProcess(
+        int processId,
+        long? processStartUtcTicks = null)
     {
-        var processStart = TryGetProcessStart(processId);
+        var processStart = processStartUtcTicks.HasValue
+            ? (processId, new DateTime(processStartUtcTicks.Value, DateTimeKind.Utc))
+            : TryGetProcessStart(processId);
         var accounts = FindLoginAccounts();
         if (processStart is null)
         {

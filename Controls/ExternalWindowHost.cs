@@ -349,6 +349,9 @@ public sealed class ExternalWindowHost : HwndHost
             var prevForeground = !makeActive ? NativeMethods.GetForegroundWindow() : IntPtr.Zero;
 
             var insetReferenceRect = originalRect;
+            // Measure top-level DWM frame insets BEFORE SetParent so both window rect
+            // and extended frame bounds share the exact same desktop coordinate system (T4).
+            var measuredInsets = CalculateHostInsets(handle, insetReferenceRect);
 
             // Attempt true cross-process SetParent + WS_CHILD embedding first (no floating overlay,
             // no hole-punching). Strip WS_MINIMIZE via ChildEmbedPolicy BEFORE reparenting so a
@@ -390,6 +393,7 @@ public sealed class ExternalWindowHost : HwndHost
                     && restoredRect.Width > 0 && restoredRect.Height > 0)
                 {
                     insetReferenceRect = restoredRect;
+                    measuredInsets = CalculateHostInsets(handle, insetReferenceRect);
                 }
             }
 
@@ -398,7 +402,7 @@ public sealed class ExternalWindowHost : HwndHost
                 originalStyle,
                 originalExStyle,
                 originalRect,
-                CalculateHostInsets(handle, insetReferenceRect),
+                measuredInsets,
                 nativeChrome,
                 disableMaximize,
                 centerInHost,
@@ -758,17 +762,36 @@ public sealed class ExternalWindowHost : HwndHost
 
         if (IsClientHung(handle, "detach"))
         {
-            // Never block JNest shutdown or detach on a hung client thread.
-            NativeMethods.SetWindowLongPtr(handle, NativeMethods.GWLP_HWNDPARENT, state.Owner);
-            NativeMethods.SetWindowLongPtr(handle, NativeMethods.GWL_STYLE, state.Style);
-            NativeMethods.SetWindowLongPtr(handle, NativeMethods.GWL_EXSTYLE, state.ExtendedStyle);
+            // Never block JNest shutdown or detach on a hung client thread, but DO detach
+            // WS_CHILD parentship via SetParent (T2) so destroying _hostHandle never kills
+            // the client HWND. Retain tracking on failure so retries/shutdown can recover (T3).
+            if (state.IsChildHosted)
+            {
+                TryEnableDwmNcDisabled(handle, disable: false);
+                var restoredStyle = ChildEmbedPolicy.CreateRestoredTopLevelStyle(state.Style);
+                NativeMethods.SetWindowLongPtr(handle, NativeMethods.GWL_EXSTYLE, state.ExtendedStyle);
+                NativeMethods.SetWindowLongPtr(handle, NativeMethods.GWL_STYLE, restoredStyle);
+                var targetParent = state.OriginalParent != IntPtr.Zero && NativeMethods.IsWindow(state.OriginalParent)
+                    ? state.OriginalParent
+                    : IntPtr.Zero;
+                NativeMethods.SetParent(handle, targetParent);
+                DiagnosticLogService.WriteActivityEvent(
+                    $"host-detach-hung-reparent hwnd=0x{handle.ToInt64():X} stillChild={NativeMethods.IsChild(_hostHandle, handle)}");
+            }
+            else
+            {
+                NativeMethods.SetWindowLongPtr(handle, NativeMethods.GWLP_HWNDPARENT, state.Owner);
+                NativeMethods.SetWindowLongPtr(handle, NativeMethods.GWL_STYLE, state.Style);
+                NativeMethods.SetWindowLongPtr(handle, NativeMethods.GWL_EXSTYLE, state.ExtendedStyle);
+            }
             NativeMethods.SetWindowPos(handle, IntPtr.Zero, left, top, width, height,
                 NativeMethods.SWP_NOZORDER | NativeMethods.SWP_NOACTIVATE
                 | NativeMethods.SWP_FRAMECHANGED | NativeMethods.SWP_SHOWWINDOW
                 | NativeMethods.SWP_ASYNCWINDOWPOS);
             NativeMethods.ShowWindowAsync(handle, NativeMethods.SW_SHOWNOACTIVATE);
             ReleaseOwnedLoginDialog(handle, asyncShow: true);
-            RemoveHostedTracking(handle);
+            DiagnosticLogService.WriteActivityEvent(
+                $"host-detach-hung-retained hwnd=0x{handle.ToInt64():X} childHosted={state.IsChildHosted}");
             return false;
         }
 
@@ -794,9 +817,16 @@ public sealed class ExternalWindowHost : HwndHost
                 (bringToFront ? 0u : NativeMethods.SWP_NOZORDER | NativeMethods.SWP_NOACTIVATE)
                 | NativeMethods.SWP_FRAMECHANGED | NativeMethods.SWP_SHOWWINDOW);
             ReleaseOwnedLoginDialog(handle);
+            var detached = !NativeMethods.IsChild(_hostHandle, handle)
+                && NativeMethods.GetParent(handle) != _hostHandle;
+            if (!detached)
+            {
+                TraceTransitionFailure(handle, "detach-child-reparent");
+                return false;
+            }
             RemoveHostedTracking(handle);
             if (bringToFront) NativeMethods.SetForegroundWindow(handle);
-            return !NativeMethods.IsChild(_hostHandle, handle) && NativeMethods.GetParent(handle) != _hostHandle;
+            return true;
         }
 
         NativeMethods.ShowWindow(handle, NativeMethods.SW_HIDE);
@@ -817,7 +847,7 @@ public sealed class ExternalWindowHost : HwndHost
         {
             TraceTransitionFailure(handle, "detach-verification");
             ReleaseOwnedLoginDialog(handle);
-            RemoveHostedTracking(handle);
+            // Retain tracking on failure so caller can retry or shutdown can force-recover (T3).
             return false;
         }
 
@@ -944,10 +974,9 @@ public sealed class ExternalWindowHost : HwndHost
             {
                 // Compensate for WeChat Qt's own non-client invisible resize frame (typically
                 // ~7px on left/right/bottom even under WS_CHILD), matching FocusWindow's
-                // nc_insets() expansion so the visible client fills flush to all host edges.
+                // nc_insets() expansion. Do NOT fall back to cached top-level state.Insets when
+                // MeasureChildNcInsets returns all-zero (zero-border clients like WhatsApp, T4).
                 var ins = MeasureChildNcInsets(_currentHandle);
-                if (ins.Left == 0 && ins.Top == 0 && ins.Right == 0 && ins.Bottom == 0)
-                    ins = state.Insets;
                 var childX = -ins.Left;
                 var childY = -ins.Top;
                 var childW = Math.Max(1, hostRect.Width + ins.Left + ins.Right);
@@ -1910,8 +1939,6 @@ public sealed class ExternalWindowHost : HwndHost
             return false;
         if (state.CenterInHost) return false;
         var ins = MeasureChildNcInsets(handle);
-        if (ins.Left == 0 && ins.Top == 0 && ins.Right == 0 && ins.Bottom == 0)
-            ins = state.Insets;
         var expectedW = Math.Max(1, hostRect.Width + ins.Left + ins.Right);
         var expectedH = Math.Max(1, hostRect.Height + ins.Top + ins.Bottom);
         return Math.Abs(childRect.Width - expectedW) > 2 || Math.Abs(childRect.Height - expectedH) > 2;
