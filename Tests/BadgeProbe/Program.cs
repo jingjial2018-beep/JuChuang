@@ -69,13 +69,13 @@ var r2Pid = 8800;
 var r2Start1 = 1000L;
 var r2Start2 = 2000L;
 var r2Begin1 = r2Gate.TryBegin(r2Hwnd, r2Pid, r2Start1, r2Now, out var r2Id1);
-var r2Deg1 = r2Gate.AbandonAndRecordTimeout(r2Hwnd, r2Pid, r2Start1, r2Id1);
+var r2Deg1 = r2Gate.AbandonAndRecordTimeout(r2Hwnd, r2Pid, r2Start1, r2Id1, r2Now);
 var r2SlotFreed = r2Gate.ActiveInFlightCount == 0;
 r2Gate.Complete(r2Hwnd, r2Pid, r2Id1); // late completion must be a no-op
 var r2Begin2 = r2Gate.TryBegin(r2Hwnd, r2Pid, r2Start1, r2Now.AddSeconds(20), out var r2Id2);
-var r2Deg2 = r2Gate.AbandonAndRecordTimeout(r2Hwnd, r2Pid, r2Start1, r2Id2);
+var r2Deg2 = r2Gate.AbandonAndRecordTimeout(r2Hwnd, r2Pid, r2Start1, r2Id2, r2Now.AddSeconds(20));
 var r2Begin3 = r2Gate.TryBegin(r2Hwnd, r2Pid, r2Start1, r2Now.AddSeconds(40), out var r2Id3);
-var r2Deg3 = r2Gate.AbandonAndRecordTimeout(r2Hwnd, r2Pid, r2Start1, r2Id3);
+var r2Deg3 = r2Gate.AbandonAndRecordTimeout(r2Hwnd, r2Pid, r2Start1, r2Id3, r2Now.AddSeconds(40));
 var r2BlockedWhileDegraded = r2Gate.TryBegin(r2Hwnd, r2Pid, r2Start1, r2Now.AddSeconds(60), out _) == BadgeCaptureStartResult.Degraded;
 var r2PidReuseAllowed = r2Gate.TryBegin(r2Hwnd, r2Pid, r2Start2, r2Now.AddSeconds(60), out var r2ReuseId) == BadgeCaptureStartResult.Started;
 r2Gate.Complete(r2Hwnd, r2Pid, r2ReuseId);
@@ -88,6 +88,51 @@ var r2Passed = r2Begin1 == BadgeCaptureStartResult.Started && !r2Deg1 && r2SlotF
     && r2BlockedWhileDegraded && r2PidReuseAllowed && r2Recovered;
 Console.WriteLine($"Badge capture gate R2 abandon/degrade/recover/PID-reuse: {(r2Passed ? "PASS" : "FAIL")}");
 if (!r2Passed) failures.Add("badge capture gate R2 abandon/degrade/recover/PID-reuse");
+
+// S1: Production DetectAsync path degrades after 3 timeouts, blocks during probe interval,
+// keeps degraded on failed probe, and auto-recovers via RecordHealthy when probe succeeds.
+var s1Now = new DateTime(2026, 12, 31, 12, 0, 0, DateTimeKind.Utc);
+var s1ShouldHang = true;
+var s1Gate = new BadgeCaptureGate(degradedProbeInterval: TimeSpan.FromMinutes(5));
+var s1Detector = new BadgeDetector(
+    captureGate: s1Gate,
+    detectCoreOverride: (_, _) =>
+    {
+        if (s1ShouldHang) Thread.Sleep(400);
+        return new BadgeCaptureAttempt(BadgeCaptureStatus.Completed, new BadgeResult(true, 2, BadgeConfidenceLevel.High));
+    },
+    utcNowOverride: () => s1Now,
+    captureTimeoutOverride: TimeSpan.FromMilliseconds(40));
+var s1Hwnd = new IntPtr(9099);
+var s1Pid = 9901;
+var s1Start = 7777L;
+var s1T1 = s1Detector.DetectAsync(s1Hwnd, ClientKind.WeChat, s1Pid, s1Start).GetAwaiter().GetResult();
+s1Now = s1Now.AddSeconds(20);
+var s1T2 = s1Detector.DetectAsync(s1Hwnd, ClientKind.WeChat, s1Pid, s1Start).GetAwaiter().GetResult();
+s1Now = s1Now.AddSeconds(20);
+var s1T3 = s1Detector.DetectAsync(s1Hwnd, ClientKind.WeChat, s1Pid, s1Start).GetAwaiter().GetResult();
+s1Now = s1Now.AddMinutes(1);
+var s1Blocked = s1Detector.DetectAsync(s1Hwnd, ClientKind.WeChat, s1Pid, s1Start).GetAwaiter().GetResult();
+// Advance past 5-minute probe interval while still hung -> probe runs, fails, stays degraded.
+s1Now = s1Now.AddMinutes(5);
+var s1FailedProbe = s1Detector.DetectAsync(s1Hwnd, ClientKind.WeChat, s1Pid, s1Start).GetAwaiter().GetResult();
+var s1StillDegradedAfterFail = s1Gate.IsProcessDegraded(s1Pid, s1Start);
+// Advance past next 5-minute probe interval after client recovers -> probe succeeds and clears degradation.
+s1ShouldHang = false;
+s1Now = s1Now.AddMinutes(6);
+var s1RecoveredProbe = s1Detector.DetectAsync(s1Hwnd, ClientKind.WeChat, s1Pid, s1Start).GetAwaiter().GetResult();
+var s1ClearedAfterSuccess = !s1Gate.IsProcessDegraded(s1Pid, s1Start);
+var s1Passed = s1T1.Status == BadgeCaptureStatus.TimedOut
+    && s1T2.Status == BadgeCaptureStatus.TimedOut
+    && s1T3.Status == BadgeCaptureStatus.Degraded
+    && s1Blocked.Status == BadgeCaptureStatus.Degraded
+    && s1FailedProbe.Status == BadgeCaptureStatus.Degraded
+    && s1StillDegradedAfterFail
+    && s1RecoveredProbe.Status == BadgeCaptureStatus.Completed
+    && s1RecoveredProbe.Result is { HasAlert: true, Number: 2 }
+    && s1ClearedAfterSuccess;
+Console.WriteLine($"BadgeDetector S1 production degraded probe & recovery: {(s1Passed ? "PASS" : "FAIL")}");
+if (!s1Passed) failures.Add("badge detector S1 production degraded probe & recovery");
 
 // The shell/window activity event is a scan trigger, not proof of unread.
 // Protect no-badge baseline and transitions from spurious notifications.
