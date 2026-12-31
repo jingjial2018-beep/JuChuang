@@ -24,7 +24,22 @@ internal sealed class BadgeDetector
 
     private static readonly TimeSpan CaptureTimeout = TimeSpan.FromSeconds(3);
     private static readonly TimeSpan CaptureRetryDelay = TimeSpan.FromSeconds(15);
-    private readonly BadgeCaptureGate _captureGate = new();
+    private readonly BadgeCaptureGate _captureGate;
+    private readonly Func<IntPtr, ClientKind, BadgeCaptureAttempt> _detectCore;
+    private readonly Func<DateTime> _utcNow;
+    private readonly TimeSpan _captureTimeout;
+
+    internal BadgeDetector(
+        BadgeCaptureGate? captureGate = null,
+        Func<IntPtr, ClientKind, BadgeCaptureAttempt>? detectCoreOverride = null,
+        Func<DateTime>? utcNowOverride = null,
+        TimeSpan? captureTimeoutOverride = null)
+    {
+        _captureGate = captureGate ?? new BadgeCaptureGate();
+        _detectCore = detectCoreOverride ?? DetectCore;
+        _utcNow = utcNowOverride ?? (() => DateTime.UtcNow);
+        _captureTimeout = captureTimeoutOverride ?? CaptureTimeout;
+    }
 
     internal async Task<BadgeCaptureAttempt> DetectAsync(
         IntPtr hwnd,
@@ -32,7 +47,9 @@ internal sealed class BadgeDetector
         int processId,
         long processStartUtcTicks = 0)
     {
-        var start = _captureGate.TryBegin(hwnd, processId, processStartUtcTicks, DateTime.UtcNow, out var captureId);
+        var nowUtc = _utcNow();
+        var wasDegraded = _captureGate.IsProcessDegraded(processId, processStartUtcTicks);
+        var start = _captureGate.TryBegin(hwnd, processId, processStartUtcTicks, nowUtc, out var captureId);
         if (start == BadgeCaptureStartResult.Degraded)
             return new BadgeCaptureAttempt(BadgeCaptureStatus.Degraded, null);
         if (start == BadgeCaptureStartResult.ConcurrencyLimited)
@@ -51,32 +68,52 @@ internal sealed class BadgeDetector
         var abandoned = false;
         try
         {
-            captureTask = Task.Run(() => DetectCore(hwnd, kind));
-            var attempt = await captureTask.WaitAsync(CaptureTimeout);
+            captureTask = Task.Run(() => _detectCore(hwnd, kind));
+            var attempt = await captureTask.WaitAsync(_captureTimeout);
             if (attempt.Status == BadgeCaptureStatus.WindowHung)
             {
-                _captureGate.Defer(hwnd, processId, DateTime.UtcNow + CaptureRetryDelay);
+                var afterUtc = _utcNow();
+                _captureGate.Defer(hwnd, processId, afterUtc + CaptureRetryDelay);
+                if (wasDegraded)
+                {
+                    _captureGate.ResetDegradedProbeTimer(processId, processStartUtcTicks, afterUtc);
+                    DiagnosticLogService.WriteActivityEvent("badge-capture-probe-still-hung", processId);
+                    return new BadgeCaptureAttempt(BadgeCaptureStatus.Degraded, null);
+                }
                 DiagnosticLogService.WriteActivityEvent("badge-window-hung", processId);
             }
             else
             {
                 _captureGate.RecordHealthy(processId, processStartUtcTicks);
+                if (wasDegraded)
+                {
+                    DiagnosticLogService.WriteActivityEvent(
+                        $"badge-capture-recovered degradedCount={_captureGate.DegradedProcessCount}",
+                        processId);
+                }
             }
             return attempt;
         }
         catch (TimeoutException)
         {
             // Force-release the timed-out in-flight slot and mark this captureId abandoned
-            // so a permanently hung PrintWindow worker cannot freeze scanning forever (R2).
+            // so a permanently hung PrintWindow worker cannot freeze scanning forever (R2 / S1).
             abandoned = true;
-            _captureGate.Defer(hwnd, processId, DateTime.UtcNow + CaptureRetryDelay);
-            var newlyDegraded = _captureGate.AbandonAndRecordTimeout(hwnd, processId, processStartUtcTicks, captureId);
+            var afterUtc = _utcNow();
+            _captureGate.Defer(hwnd, processId, afterUtc + CaptureRetryDelay);
+            var newlyDegraded = _captureGate.AbandonAndRecordTimeout(
+                hwnd, processId, processStartUtcTicks, captureId, afterUtc);
             DiagnosticLogService.WriteActivityEvent(
-                $"badge-capture-timeout inFlight={_captureGate.ActiveInFlightCount} degraded={_captureGate.IsProcessDegraded(processId, processStartUtcTicks)}",
+                $"badge-capture-timeout inFlight={_captureGate.ActiveInFlightCount} degraded={_captureGate.IsProcessDegraded(processId, processStartUtcTicks)} degradedCount={_captureGate.DegradedProcessCount}",
                 processId);
             if (newlyDegraded)
             {
                 DiagnosticLogService.WriteActivityEvent("badge-capture-degraded", processId);
+                return new BadgeCaptureAttempt(BadgeCaptureStatus.Degraded, null);
+            }
+            if (wasDegraded)
+            {
+                DiagnosticLogService.WriteActivityEvent("badge-capture-probe-timeout", processId);
                 return new BadgeCaptureAttempt(BadgeCaptureStatus.Degraded, null);
             }
             return new BadgeCaptureAttempt(BadgeCaptureStatus.TimedOut, null);

@@ -1030,12 +1030,11 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
         if (_pendingLaunchContext is not null)
         {
-            if (!_pendingLaunchContext.CanClaim(candidate.Kind, candidate.ProcessId))
+            if (!_pendingLaunchContext.TryClaim(
+                candidate.Kind, candidate.ProcessId, candidate.Handle, candidate.ProcessStartUtcTicks))
             {
                 return;
             }
-
-            _pendingLaunchContext.Claim(candidate.ProcessId, candidate.Handle);
         }
 
         _pendingLaunchContext = null;

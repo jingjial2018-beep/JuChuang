@@ -36,16 +36,24 @@ internal sealed class BadgeCaptureGate
 {
     internal const int MaxGlobalInFlight = 4;
     internal const int ConsecutiveTimeoutsToDegrade = 3;
+    internal static readonly TimeSpan DefaultDegradedProbeInterval = TimeSpan.FromMinutes(5);
     private const int MaxTrackedProcesses = 64;
 
     private readonly object _sync = new();
+    private readonly TimeSpan _degradedProbeInterval;
     private readonly Dictionary<(IntPtr Handle, int ProcessId), long> _inFlight = [];
     private readonly Dictionary<(IntPtr Handle, int ProcessId), DateTime> _retryAfterUtc = [];
     private readonly Dictionary<(int ProcessId, long StartTicks), int> _consecutiveTimeouts = [];
-    private readonly HashSet<(int ProcessId, long StartTicks)> _degradedProcesses = [];
+    private readonly Dictionary<(int ProcessId, long StartTicks), DateTime> _degradedProbeAfterUtc = [];
+    private readonly Queue<(int ProcessId, long StartTicks)> _trackedProcessOrder = new();
     private readonly List<(IntPtr Handle, int ProcessId)> _expiredScratch = [];
     private long _nextCaptureId;
     private int _consecutiveConcurrencyLimits;
+
+    internal BadgeCaptureGate(TimeSpan? degradedProbeInterval = null)
+    {
+        _degradedProbeInterval = degradedProbeInterval ?? DefaultDegradedProbeInterval;
+    }
 
     internal int ActiveInFlightCount
     {
@@ -59,7 +67,12 @@ internal sealed class BadgeCaptureGate
 
     internal bool IsProcessDegraded(int processId, long processStartUtcTicks = 0)
     {
-        lock (_sync) return _degradedProcesses.Contains((processId, processStartUtcTicks));
+        lock (_sync) return _degradedProbeAfterUtc.ContainsKey((processId, processStartUtcTicks));
+    }
+
+    internal int DegradedProcessCount
+    {
+        get { lock (_sync) return _degradedProbeAfterUtc.Count; }
     }
 
     internal BadgeCaptureStartResult TryBegin(IntPtr handle, int processId, DateTime nowUtc)
@@ -91,8 +104,13 @@ internal sealed class BadgeCaptureGate
                 _expiredScratch.Clear();
             }
 
-            if (processId > 0 && _degradedProcesses.Contains(procKey))
-                return BadgeCaptureStartResult.Degraded;
+            var isDegradedProbe = false;
+            if (processId > 0 && _degradedProbeAfterUtc.TryGetValue(procKey, out var probeAfterUtc))
+            {
+                if (nowUtc < probeAfterUtc)
+                    return BadgeCaptureStartResult.Degraded;
+                isDegradedProbe = true;
+            }
 
             if (_inFlight.ContainsKey(key))
                 return BadgeCaptureStartResult.AlreadyRunning;
@@ -104,6 +122,12 @@ internal sealed class BadgeCaptureGate
             {
                 _consecutiveConcurrencyLimits++;
                 return BadgeCaptureStartResult.ConcurrencyLimited;
+            }
+
+            if (isDegradedProbe)
+            {
+                // Advance the next probe gate so only one low-frequency recovery probe runs per interval (S1).
+                _degradedProbeAfterUtc[procKey] = nowUtc + _degradedProbeInterval;
             }
 
             _consecutiveConcurrencyLimits = 0;
@@ -129,16 +153,18 @@ internal sealed class BadgeCaptureGate
 
     /// <summary>
     /// Force-releases a timed-out in-flight slot (abandoned worker) and records a timeout
-    /// against the process instance. Late completion of the abandoned captureId is ignored (R2).
+    /// against the process instance. Late completion of the abandoned captureId is ignored (R2 / S1).
     /// </summary>
     internal bool AbandonAndRecordTimeout(
         IntPtr handle,
         int processId,
         long processStartUtcTicks,
-        long captureId)
+        long captureId,
+        DateTime? nowUtc = null)
     {
         var key = (handle, processId);
         var procKey = (processId, processStartUtcTicks);
+        var stamp = nowUtc ?? DateTime.UtcNow;
         lock (_sync)
         {
             if (_inFlight.TryGetValue(key, out var activeId) && activeId == captureId)
@@ -146,14 +172,31 @@ internal sealed class BadgeCaptureGate
                 _inFlight.Remove(key);
             }
             if (processId <= 0) return false;
+            var isNewEntry = !_consecutiveTimeouts.ContainsKey(procKey) && !_degradedProbeAfterUtc.ContainsKey(procKey);
             PruneProcessMapsIfNeededLocked();
+            if (isNewEntry) _trackedProcessOrder.Enqueue(procKey);
             var next = _consecutiveTimeouts.TryGetValue(procKey, out var current) ? current + 1 : 1;
             _consecutiveTimeouts[procKey] = next;
             if (next >= ConsecutiveTimeoutsToDegrade)
             {
-                return _degradedProcesses.Add(procKey);
+                var wasDegraded = _degradedProbeAfterUtc.ContainsKey(procKey);
+                _degradedProbeAfterUtc[procKey] = stamp + _degradedProbeInterval;
+                return !wasDegraded;
             }
             return false;
+        }
+    }
+
+    internal void ResetDegradedProbeTimer(int processId, long processStartUtcTicks, DateTime nowUtc)
+    {
+        if (processId <= 0) return;
+        var procKey = (processId, processStartUtcTicks);
+        lock (_sync)
+        {
+            if (_degradedProbeAfterUtc.ContainsKey(procKey))
+            {
+                _degradedProbeAfterUtc[procKey] = nowUtc + _degradedProbeInterval;
+            }
         }
     }
 
@@ -164,7 +207,7 @@ internal sealed class BadgeCaptureGate
         lock (_sync)
         {
             _consecutiveTimeouts.Remove(procKey);
-            _degradedProcesses.Remove(procKey);
+            _degradedProbeAfterUtc.Remove(procKey);
         }
     }
 
@@ -190,13 +233,12 @@ internal sealed class BadgeCaptureGate
 
     private void PruneProcessMapsIfNeededLocked()
     {
-        if (_consecutiveTimeouts.Count > MaxTrackedProcesses)
+        while ((_consecutiveTimeouts.Count >= MaxTrackedProcesses || _degradedProbeAfterUtc.Count >= MaxTrackedProcesses)
+            && _trackedProcessOrder.Count > 0)
         {
-            _consecutiveTimeouts.Clear();
-        }
-        if (_degradedProcesses.Count > MaxTrackedProcesses)
-        {
-            _degradedProcesses.Clear();
+            var oldest = _trackedProcessOrder.Dequeue();
+            _consecutiveTimeouts.Remove(oldest);
+            _degradedProbeAfterUtc.Remove(oldest);
         }
     }
 }

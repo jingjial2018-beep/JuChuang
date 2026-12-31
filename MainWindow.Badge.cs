@@ -402,7 +402,7 @@ public partial class MainWindow
     /// 把识别结果映射到 entry 的可绑定属性：
     /// - NoBadge：无未读，隐藏角标
     /// - High：显示数字（MessageAlertCount = detection.Number）
-    /// - Medium：显示红点（数字=0 但 HasMessageAlert=true）
+    /// - Medium：WhatsApp 显示红点（数字=0）；微信抑制非聊天红点误报，显示为空（AlertDisplayMode.None）
     /// </summary>
     private void ApplyDetection(ClientWindowEntry entry, BadgeResult detection)
     {
