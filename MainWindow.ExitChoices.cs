@@ -108,12 +108,14 @@ public partial class MainWindow
         var textGroup = new StackPanel
         {
             HorizontalAlignment = HorizontalAlignment.Center,
-            Width = Math.Min(Math.Max(buttonSpan, isClientConfirmation ? 356 : 344), Math.Max(1, width - 44)),
-            Margin = new Thickness(0, 6, 0, 8)
+            VerticalAlignment = VerticalAlignment.Center,
+            Width = Math.Min(Math.Max(buttonSpan, isClientConfirmation ? 356 : 368), Math.Max(1, width - 40)),
+            Margin = new Thickness(0, 2, 0, 10)
         };
         var textScroll = new ScrollViewer
         {
             Content = textGroup,
+            VerticalAlignment = VerticalAlignment.Center,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             Focusable = false
@@ -133,36 +135,62 @@ public partial class MainWindow
         if (lines.Length > 1)
         {
             var bodyText = isClientConfirmation ? lines[1].Replace("\n", "") : lines[1];
-            var bodyBlock = new TextBlock
-            {
-                TextAlignment = isClientConfirmation ? TextAlignment.Center : TextAlignment.Left,
-                TextWrapping = TextWrapping.Wrap,
-                FontSize = 13, LineHeight = isClientConfirmation ? 20 : 22,
-                Foreground = bodyBrush
-            };
             var bodyLines = bodyText.Split('\n');
-            for (var i = 0; i < bodyLines.Length; i++)
+            var hasColonList = !isClientConfirmation && bodyLines.Length > 1
+                && bodyLines.All(line => line.IndexOf('：') > 0);
+            if (hasColonList)
             {
-                if (i > 0) bodyBlock.Inlines.Add(new System.Windows.Documents.LineBreak());
-                var line = bodyLines[i];
-                var colonIndex = line.IndexOf('：');
-                if (!isClientConfirmation && colonIndex > 0)
+                var listGrid = new Grid { HorizontalAlignment = HorizontalAlignment.Center };
+                listGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                listGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                for (var i = 0; i < bodyLines.Length; i++)
                 {
-                    var prefix = line[..(colonIndex + 1)];
-                    var rest = line[(colonIndex + 1)..];
-                    bodyBlock.Inlines.Add(new System.Windows.Documents.Run(prefix)
+                    listGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+                    var line = bodyLines[i];
+                    var colonIndex = line.IndexOf('：');
+                    var prefixBlock = new TextBlock
                     {
+                        Text = line[..(colonIndex + 1)],
+                        FontSize = 13, LineHeight = 22,
                         FontWeight = FontWeights.SemiBold,
-                        Foreground = prefixBrush
-                    });
-                    bodyBlock.Inlines.Add(new System.Windows.Documents.Run(rest) { Foreground = bodyBrush });
+                        Foreground = prefixBrush,
+                        VerticalAlignment = VerticalAlignment.Top,
+                        Margin = new Thickness(0, 0, 2, i < bodyLines.Length - 1 ? 2 : 0)
+                    };
+                    var descBlock = new TextBlock
+                    {
+                        Text = line[(colonIndex + 1)..],
+                        FontSize = 13, LineHeight = 22,
+                        TextWrapping = TextWrapping.Wrap,
+                        Foreground = bodyBrush,
+                        VerticalAlignment = VerticalAlignment.Top,
+                        Margin = new Thickness(0, 0, 0, i < bodyLines.Length - 1 ? 2 : 0)
+                    };
+                    Grid.SetRow(prefixBlock, i);
+                    Grid.SetColumn(prefixBlock, 0);
+                    Grid.SetRow(descBlock, i);
+                    Grid.SetColumn(descBlock, 1);
+                    listGrid.Children.Add(prefixBlock);
+                    listGrid.Children.Add(descBlock);
                 }
-                else
-                {
-                    bodyBlock.Inlines.Add(new System.Windows.Documents.Run(line) { Foreground = bodyBrush });
-                }
+                textGroup.Children.Add(listGrid);
             }
-            textGroup.Children.Add(bodyBlock);
+            else
+            {
+                var bodyBlock = new TextBlock
+                {
+                    TextAlignment = isClientConfirmation ? TextAlignment.Center : TextAlignment.Left,
+                    TextWrapping = TextWrapping.Wrap,
+                    FontSize = 13, LineHeight = isClientConfirmation ? 20 : 22,
+                    Foreground = bodyBrush
+                };
+                for (var i = 0; i < bodyLines.Length; i++)
+                {
+                    if (i > 0) bodyBlock.Inlines.Add(new System.Windows.Documents.LineBreak());
+                    bodyBlock.Inlines.Add(new System.Windows.Documents.Run(bodyLines[i]) { Foreground = bodyBrush });
+                }
+                textGroup.Children.Add(bodyBlock);
+            }
         }
         return dialog;
     }
@@ -205,7 +233,7 @@ public partial class MainWindow
     private ExitChoice ShowExitChoice()
     {
         var dialog = CreateExitDialog("退出 JNest",
-            "请选择退出方式\n仅退出 JNest：客户端恢复为独立窗口继续运行\n全部退出：关闭本软件及所有已接入客户端", showWarning: false);
+            "请选择退出方式\n仅 JNest：客户端恢复为独立窗口继续运行\n全部退出：关闭本软件及所有已接入客户端", showWarning: false);
         var result = ExitChoice.Cancel;
         var stacked = ExitDialogLayout.StackButtons(dialog.Width);
         var buttons = new StackPanel { Orientation = stacked ? Orientation.Vertical : Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center };
