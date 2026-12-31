@@ -2179,7 +2179,7 @@ public sealed class ExternalWindowHost : HwndHost
 
     private static bool IsWeChatChildWindow(IntPtr handle)
     {
-        var className = NativeMethods.GetWindowClassName(handle);
+        var className = NativeMethods.ReadWindowClass(handle);
         return className.Contains("WeChat", StringComparison.OrdinalIgnoreCase)
             || className.Contains("Weixin", StringComparison.OrdinalIgnoreCase)
             || className.Contains("Qt5", StringComparison.OrdinalIgnoreCase)
