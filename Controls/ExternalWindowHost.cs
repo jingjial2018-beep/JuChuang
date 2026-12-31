@@ -2116,18 +2116,16 @@ public sealed class ExternalWindowHost : HwndHost
             NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOZORDER | NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_ASYNCWINDOWPOS);
     }
 
-    // Trim at least 5 DIP off the left edge of WS_CHILD windows so frameless clients
-    // (e.g. WeChat 4.x Qt) have their internal HTLEFT resize hotzone clipped outside
-    // the host container and never flash a horizontal <-> cursor on the sidebar seam.
+    // Trim 6 DIP past the measured non-client left inset of WS_CHILD windows so frameless
+    // clients (e.g. WeChat 4.x Qt) have their internal client-edge HTLEFT resize hotzone
+    // clipped outside the host container and never flash a <-> cursor on the sidebar seam.
     private static HostInsets GetChildHostInsets(IntPtr handle)
     {
         var ins = MeasureChildNcInsets(handle);
         var dpi = NativeMethods.GetDpiForWindow(handle);
         var scale = dpi > 0 ? dpi / 96.0 : 1.0;
-        var minLeftTrimPx = (int)Math.Ceiling(5.0 * scale);
-        return ins.Left < minLeftTrimPx
-            ? ins with { Left = minLeftTrimPx }
-            : ins;
+        var extraLeftTrimPx = (int)Math.Ceiling(6.0 * scale);
+        return ins with { Left = ins.Left + extraLeftTrimPx };
     }
 
     private static HostInsets MeasureChildNcInsets(IntPtr handle)
