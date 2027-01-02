@@ -30,7 +30,7 @@
             </StackPanel>
         </StackPanel>
         <Border Grid.Row="1" Background="#FFFFFF" BorderBrush="#E8EAEF" BorderThickness="1"
-                CornerRadius="10" Padding="18,14" VerticalAlignment="Top">
+                CornerRadius="14" Padding="18,14" VerticalAlignment="Top">
             <StackPanel>
                 <TextBlock x:Name="AboutDescriptionText" TextWrapping="Wrap" LineHeight="22" FontSize="13.5" Foreground="#4B5563"
                            Text="JNest 是 Windows 本地微信与 WhatsApp 多账号管理工具，支持账号切换、原生窗口恢复和未读消息提醒，简化多账号管理。"/>
