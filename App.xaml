@@ -18,7 +18,7 @@
         <SolidColorBrush x:Key="HoverBrush" Color="#ECEFF3" />
         <SolidColorBrush x:Key="SidebarHeaderBrush" Color="#596273" />
 
-        <!-- Shared JNest modal button language: Apple HIG full-pill (18 DIP) flat buttons. -->
+        <!-- Shared JNest modal button language: Apple HIG classic 10-DIP rounded flat buttons. -->
         <Style x:Key="JNestDialogButtonStyle" TargetType="{x:Type Button}">
             <Setter Property="Background" Value="#E9ECEF"/>
             <Setter Property="Foreground" Value="#1D1D1F"/>
@@ -31,7 +31,7 @@
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="{x:Type Button}">
-                        <Border x:Name="Surface" CornerRadius="18"
+                        <Border x:Name="Surface" CornerRadius="10"
                                 Background="{TemplateBinding Background}"
                                 BorderBrush="{TemplateBinding BorderBrush}"
                                 BorderThickness="{TemplateBinding BorderThickness}">
@@ -66,7 +66,7 @@
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="{x:Type Button}">
-                        <Border x:Name="Surface" CornerRadius="18"
+                        <Border x:Name="Surface" CornerRadius="10"
                                 Background="{TemplateBinding Background}"
                                 BorderBrush="{TemplateBinding BorderBrush}"
                                 BorderThickness="{TemplateBinding BorderThickness}">
@@ -100,7 +100,7 @@
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="{x:Type Button}">
-                        <Border x:Name="Surface" CornerRadius="18"
+                        <Border x:Name="Surface" CornerRadius="10"
                                 Background="{TemplateBinding Background}"
                                 BorderBrush="{TemplateBinding BorderBrush}"
                                 BorderThickness="{TemplateBinding BorderThickness}">
