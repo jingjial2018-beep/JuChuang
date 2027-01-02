@@ -161,7 +161,7 @@ public partial class MainWindow
                     {
                         Text = line[(colonIndex + 1)..],
                         FontSize = 13, LineHeight = 22,
-                        TextWrapping = TextWrapping.Wrap,
+                        TextWrapping = TextWrapping.NoWrap,
                         Foreground = bodyBrush,
                         VerticalAlignment = VerticalAlignment.Top,
                         Margin = new Thickness(0, 0, 0, i < bodyLines.Length - 1 ? 2 : 0)
@@ -173,16 +173,7 @@ public partial class MainWindow
                     listGrid.Children.Add(prefixBlock);
                     listGrid.Children.Add(descBlock);
                 }
-                textGroup.Children.Add(new Border
-                {
-                    Background = new SolidColorBrush(Color.FromRgb(0xF5, 0xF5, 0xF7)),
-                    BorderBrush = new SolidColorBrush(Color.FromRgb(0xE8, 0xEA, 0xEF)),
-                    BorderThickness = new Thickness(1),
-                    CornerRadius = new CornerRadius(14),
-                    Padding = new Thickness(14, 9, 14, 9),
-                    HorizontalAlignment = HorizontalAlignment.Center,
-                    Child = listGrid
-                });
+                textGroup.Children.Add(listGrid);
             }
             else
             {
