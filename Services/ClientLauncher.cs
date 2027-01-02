@@ -144,11 +144,13 @@ public static class ClientLauncher
 
     public static void StartWhatsApp()
     {
+        var neutralWorkingDir = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         try
         {
             using var started = Process.Start(new ProcessStartInfo
             {
                 FileName = "whatsapp:",
+                WorkingDirectory = neutralWorkingDir,
                 UseShellExecute = true
             });
         }
@@ -158,6 +160,7 @@ public static class ClientLauncher
             {
                 FileName = "explorer.exe",
                 Arguments = "shell:AppsFolder\\5319275A.WhatsAppDesktop_cv1g1gvanyjgm!App",
+                WorkingDirectory = neutralWorkingDir,
                 UseShellExecute = true
             });
         }

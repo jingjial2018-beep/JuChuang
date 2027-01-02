@@ -8,40 +8,47 @@
         TextOptions.TextRenderingMode="Auto"
         Title="关于 JNest" Icon="Assets/app.ico"
         Width="540" Height="424" ResizeMode="NoResize"
-        WindowStartupLocation="CenterOwner" Background="#FFFFFF" ShowInTaskbar="False"
+        WindowStartupLocation="CenterOwner" Background="#F5F5F7" ShowInTaskbar="False"
         >
-    <Grid Margin="28,24,28,20">
+    <Grid Margin="24,20,24,18">
         <Grid.RowDefinitions>
-            <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
-        <StackPanel Grid.Row="0" Orientation="Horizontal">
-            <Image Source="Assets/app-logo.png" Width="56" Height="56" Stretch="Uniform"
-                   RenderOptions.BitmapScalingMode="HighQuality" Margin="0,0,16,0"/>
+        <StackPanel Grid.Row="0" Orientation="Horizontal" Margin="4,0,0,14">
+            <Image Source="Assets/app-logo.png" Width="54" Height="54" Stretch="Uniform"
+                   RenderOptions.BitmapScalingMode="HighQuality" Margin="0,0,14,0"/>
             <StackPanel VerticalAlignment="Center">
-                <TextBlock Text="JNest" FontSize="23" FontWeight="SemiBold" Foreground="#182230"/>
-                <TextBlock Text="本地多账号窗口管理工具" FontSize="12.5" Foreground="#667085" Margin="0,2,0,0"/>
-                <TextBlock x:Name="VersionText" FontSize="11.5" Foreground="#667085" Margin="0,3,0,0"/>
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                    <TextBlock Text="JNest" FontSize="22" FontWeight="SemiBold" Foreground="#1D1D1F" VerticalAlignment="Center"/>
+                    <Border Background="#E8ECF2" CornerRadius="10" Padding="8,2" Margin="10,2,0,0" VerticalAlignment="Center">
+                        <TextBlock x:Name="VersionText" FontSize="11.5" FontWeight="Medium" Foreground="#4B5563"/>
+                    </Border>
+                </StackPanel>
+                <TextBlock Text="本地多账号窗口管理工具" FontSize="12.5" Foreground="#6E6E73" Margin="0,3,0,0"/>
             </StackPanel>
         </StackPanel>
-        <Border Grid.Row="1" Background="#E4E7EC" Height="1" Margin="0,20,0,18"/>
-        <StackPanel Grid.Row="2">
-            <TextBlock x:Name="AboutDescriptionText" TextWrapping="Wrap" LineHeight="23" FontSize="13.5" Foreground="#344054"
-                       Text="JNest 是 Windows 本地微信与 WhatsApp 多账号管理工具，支持账号切换、原生窗口恢复和未读消息提醒，简化多账号管理。"/>
-            <TextBlock x:Name="AboutPrivacyHeadingText" Text="本地运行与隐私" FontSize="14.5" FontWeight="SemiBold" Foreground="#344054"
-                       Margin="0,18,0,6"/>
-            <TextBlock x:Name="AboutPrivacyText" TextWrapping="Wrap" LineHeight="23" FontSize="13.5" Foreground="#344054"
-                       Text="JNest 在本机接入微信与 WhatsApp 的桌面窗口，根据客户端显示的未读状态提供提醒，消息收发等操作都在各自的客户端内完成。JNest 不修改原生客户端，不读取聊天正文，也不会将聊天记录或联系人信息上传或同步到云端。"/>
-        </StackPanel>
-        <Grid Grid.Row="3">
+        <Border Grid.Row="1" Background="#FFFFFF" BorderBrush="#E8EAEF" BorderThickness="1"
+                CornerRadius="10" Padding="18,14" VerticalAlignment="Top">
+            <StackPanel>
+                <TextBlock x:Name="AboutDescriptionText" TextWrapping="Wrap" LineHeight="22" FontSize="13.5" Foreground="#4B5563"
+                           Text="JNest 是 Windows 本地微信与 WhatsApp 多账号管理工具，支持账号切换、原生窗口恢复和未读消息提醒，简化多账号管理。"/>
+                <Border Height="1" Background="#F0F0F2" Margin="0,12,0,12"/>
+                <TextBlock x:Name="AboutPrivacyHeadingText" Text="本地运行与隐私" FontSize="14" FontWeight="SemiBold" Foreground="#1D1D1F"
+                           Margin="0,0,0,6"/>
+                <TextBlock x:Name="AboutPrivacyText" TextWrapping="Wrap" LineHeight="22" FontSize="13.5" Foreground="#4B5563"
+                           Text="JNest 在本机接入微信与 WhatsApp 的桌面窗口，根据客户端显示的未读状态提供提醒，消息收发等操作都在各自的客户端内完成。JNest 不修改原生客户端，不读取聊天正文，也不会将聊天记录或联系人信息上传或同步到云端。"/>
+            </StackPanel>
+        </Border>
+        <Grid Grid.Row="2" Margin="0,12,0,0">
             <Grid.Resources>
                 <Style x:Key="AboutConfirmStyle" TargetType="Button"
                        BasedOn="{StaticResource JNestDialogButtonStyle}"/>
             </Grid.Resources>
-            <TextBlock x:Name="WindowsPlatformText" Text="Windows 11 · 64 位" FontSize="11.5" Foreground="#98A2B3" VerticalAlignment="Center"/>
-            <Button x:Name="AboutConfirmButton" Content="确定" Width="112" Height="40" HorizontalAlignment="Right"
+            <TextBlock x:Name="WindowsPlatformText" Text="Windows 11 · 64 位" FontSize="11.5" Foreground="#8E8E93"
+                       Margin="4,0,0,0" VerticalAlignment="Center"/>
+            <Button x:Name="AboutConfirmButton" Content="完成" Width="104" Height="36" HorizontalAlignment="Right"
                     Style="{StaticResource AboutConfirmStyle}"
                     IsDefault="True" IsCancel="True" Click="Close_Click"/>
         </Grid>

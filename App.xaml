@@ -46,7 +46,7 @@
                                 <Setter TargetName="Surface" Property="Background" Value="#E4E7EC"/>
                             </Trigger>
                             <Trigger Property="IsKeyboardFocused" Value="True">
-                                <Setter TargetName="Surface" Property="BorderBrush" Value="#2573EC"/>
+                                <Setter TargetName="Surface" Property="BorderBrush" Value="#0071EC"/>
                             </Trigger>
                             <Trigger Property="IsEnabled" Value="False">
                                 <Setter TargetName="Surface" Property="Opacity" Value="0.45"/>
@@ -58,8 +58,8 @@
         </Style>
         <Style x:Key="JNestPrimaryDialogButtonStyle" TargetType="{x:Type Button}"
                BasedOn="{StaticResource JNestDialogButtonStyle}">
-            <Setter Property="Background" Value="#2573EC"/>
-            <Setter Property="BorderBrush" Value="#2573EC"/>
+            <Setter Property="Background" Value="#0071EC"/>
+            <Setter Property="BorderBrush" Value="#0071EC"/>
             <Setter Property="BorderThickness" Value="0"/>
             <Setter Property="Foreground" Value="#FFFFFF"/>
             <Setter Property="FontWeight" Value="SemiBold"/>
@@ -74,13 +74,13 @@
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="Surface" Property="Background" Value="#1D63D4"/>
+                                <Setter TargetName="Surface" Property="Background" Value="#0062CE"/>
                             </Trigger>
                             <Trigger Property="IsPressed" Value="True">
-                                <Setter TargetName="Surface" Property="Background" Value="#1752B8"/>
+                                <Setter TargetName="Surface" Property="Background" Value="#0051AB"/>
                             </Trigger>
                             <Trigger Property="IsKeyboardFocused" Value="True">
-                                <Setter TargetName="Surface" Property="BorderBrush" Value="#1752B8"/>
+                                <Setter TargetName="Surface" Property="BorderBrush" Value="#0051AB"/>
                             </Trigger>
                             <Trigger Property="IsEnabled" Value="False">
                                 <Setter TargetName="Surface" Property="Opacity" Value="0.45"/>
@@ -92,8 +92,8 @@
         </Style>
         <Style x:Key="JNestDangerDialogButtonStyle" TargetType="{x:Type Button}"
                BasedOn="{StaticResource JNestDialogButtonStyle}">
-            <Setter Property="Background" Value="#DC2626"/>
-            <Setter Property="BorderBrush" Value="#DC2626"/>
+            <Setter Property="Background" Value="#DE332A"/>
+            <Setter Property="BorderBrush" Value="#DE332A"/>
             <Setter Property="BorderThickness" Value="0"/>
             <Setter Property="Foreground" Value="#FFFFFF"/>
             <Setter Property="FontWeight" Value="SemiBold"/>
@@ -108,13 +108,13 @@
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="Surface" Property="Background" Value="#B91C1C"/>
+                                <Setter TargetName="Surface" Property="Background" Value="#C42921"/>
                             </Trigger>
                             <Trigger Property="IsPressed" Value="True">
-                                <Setter TargetName="Surface" Property="Background" Value="#991B1B"/>
+                                <Setter TargetName="Surface" Property="Background" Value="#A82019"/>
                             </Trigger>
                             <Trigger Property="IsKeyboardFocused" Value="True">
-                                <Setter TargetName="Surface" Property="BorderBrush" Value="#991B1B"/>
+                                <Setter TargetName="Surface" Property="BorderBrush" Value="#A82019"/>
                             </Trigger>
                             <Trigger Property="IsEnabled" Value="False">
                                 <Setter TargetName="Surface" Property="Opacity" Value="0.45"/>
@@ -144,7 +144,7 @@
                 <Setter.Value>
                     <ControlTemplate TargetType="{x:Type PasswordBox}">
                         <Border x:Name="PasswordSurface"
-                                CornerRadius="10"
+                                CornerRadius="8"
                                 Background="{TemplateBinding Background}"
                                 BorderBrush="{TemplateBinding BorderBrush}"
                                 BorderThickness="{TemplateBinding BorderThickness}"
@@ -159,7 +159,7 @@
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsKeyboardFocusWithin" Value="True">
-                                <Setter TargetName="PasswordSurface" Property="BorderBrush" Value="#6899E2"/>
+                                <Setter TargetName="PasswordSurface" Property="BorderBrush" Value="#0071EC"/>
                                 <Setter TargetName="PasswordSurface" Property="BorderThickness" Value="1.5"/>
                             </Trigger>
                             <Trigger Property="IsEnabled" Value="False">

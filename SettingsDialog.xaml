@@ -8,7 +8,7 @@
         TextOptions.TextRenderingMode="Auto"
         Title="JNest 设置" Icon="Assets/app.ico" Width="540" SizeToContent="Height"
         WindowStartupLocation="CenterOwner" ResizeMode="NoResize"
-        Background="#F7F8FA" ShowInTaskbar="False"
+        Background="#F5F5F7" ShowInTaskbar="False"
         >
     <Window.Resources>
         <Style x:Key="SettingsCloseButtonStyle" TargetType="Button"
@@ -30,10 +30,13 @@
                             </Grid.ColumnDefinitions>
                             <ContentPresenter Grid.Column="0" VerticalAlignment="Center"
                                               Content="{TemplateBinding Content}"/>
-                            <Grid Grid.Column="1" Width="44" Height="24" VerticalAlignment="Center">
-                                <Border x:Name="Track" Background="#C8C8C8" CornerRadius="12"/>
+                            <Grid Grid.Column="1" Width="40" Height="22" VerticalAlignment="Center">
+                                <Border x:Name="Track" Background="#D1D5DB" CornerRadius="11"/>
                                 <Ellipse Width="18" Height="18" Fill="White"
-                                         HorizontalAlignment="Left" VerticalAlignment="Center" Margin="3,0,0,0">
+                                         HorizontalAlignment="Left" VerticalAlignment="Center" Margin="2,0,0,0">
+                                    <Ellipse.Effect>
+                                        <DropShadowEffect Color="#000000" Opacity="0.18" BlurRadius="3" ShadowDepth="1"/>
+                                    </Ellipse.Effect>
                                     <Ellipse.RenderTransform>
                                         <TranslateTransform x:Name="ThumbTransform"/>
                                     </Ellipse.RenderTransform>
@@ -42,11 +45,11 @@
                         </Grid>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsChecked" Value="True">
-                                <Setter TargetName="Track" Property="Background" Value="#0067C0"/>
+                                <Setter TargetName="Track" Property="Background" Value="#34C759"/>
                                 <Trigger.EnterActions>
                                     <BeginStoryboard><Storyboard>
                                         <DoubleAnimation Storyboard.TargetName="ThumbTransform"
-                                                         Storyboard.TargetProperty="X" To="20" Duration="0:0:0.16"/>
+                                                         Storyboard.TargetProperty="X" To="18" Duration="0:0:0.16"/>
                                     </Storyboard></BeginStoryboard>
                                 </Trigger.EnterActions>
                                 <Trigger.ExitActions>
@@ -65,7 +68,7 @@
             </Setter>
         </Style>
     </Window.Resources>
-    <Grid Margin="28,18,28,16">
+    <Grid Margin="24,16,24,18">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
@@ -73,75 +76,83 @@
         <StackPanel Grid.Row="0">
 
         <StackPanel>
-            <TextBlock Text="常规" FontSize="15" FontWeight="SemiBold" Foreground="#667085"/>
-            <ToggleButton x:Name="StartupCheck" Style="{StaticResource SettingsSwitch}"
-                          Margin="0,8,0,0" Checked="StartupChanged" Unchecked="StartupChanged">
+            <TextBlock Text="常规" FontSize="15" FontWeight="SemiBold" Foreground="#6E6E73" Margin="4,0,0,7"/>
+            <Border Background="#FFFFFF" BorderBrush="#E8EAEF" BorderThickness="1" CornerRadius="10" Padding="14,10">
+                <ToggleButton x:Name="StartupCheck" Style="{StaticResource SettingsSwitch}"
+                              Checked="StartupChanged" Unchecked="StartupChanged">
+                    <StackPanel>
+                        <TextBlock Text="开机自动启动" FontSize="14" Foreground="#1D1D1F"/>
+                        <TextBlock Text="登录 Windows 后启动 JNest" FontSize="13" Foreground="#596273" Margin="0,3,0,0"/>
+                    </StackPanel>
+                </ToggleButton>
+            </Border>
+        </StackPanel>
+        <StackPanel Margin="0,16,0,0">
+            <TextBlock Text="消息通知" FontSize="15" FontWeight="SemiBold" Foreground="#6E6E73" Margin="4,0,0,7"/>
+            <Border Background="#FFFFFF" BorderBrush="#E8EAEF" BorderThickness="1" CornerRadius="10" Padding="14,10">
                 <StackPanel>
-                    <TextBlock Text="开机自动启动" FontSize="14" Foreground="#202939"/>
-                    <TextBlock Text="登录 Windows 后启动 JNest" FontSize="13" Foreground="#596273" Margin="0,3,0,0"/>
+                    <ToggleButton x:Name="FlashCheck" Style="{StaticResource SettingsSwitch}"
+                                  Checked="NotificationChanged" Unchecked="NotificationChanged">
+                        <StackPanel><TextBlock Text="任务栏闪烁" FontSize="14" Foreground="#1D1D1F"/>
+                            <TextBlock Text="有新消息时，JNest 的任务栏图标会闪烁" FontSize="13" Foreground="#596273" Margin="0,3,0,0"/></StackPanel>
+                    </ToggleButton>
+                    <Border Height="1" Background="#F0F0F2" Margin="0,10,0,10"/>
+                    <ToggleButton x:Name="ToastCheck" Style="{StaticResource SettingsSwitch}"
+                                  Checked="NotificationChanged" Unchecked="NotificationChanged">
+                        <StackPanel><TextBlock Text="Windows Toast 通知" FontSize="14" Foreground="#1D1D1F"/>
+                            <TextBlock Text="JNest 在后台或最小化时弹出系统通知" FontSize="13" Foreground="#596273" Margin="0,3,0,0"/></StackPanel>
+                    </ToggleButton>
+                    <Border Height="1" Background="#F0F0F2" Margin="0,10,0,10"/>
+                    <ToggleButton x:Name="SoundCheck" Style="{StaticResource SettingsSwitch}"
+                                  Checked="NotificationChanged" Unchecked="NotificationChanged">
+                        <StackPanel><TextBlock Text="新消息提示音" FontSize="14" Foreground="#1D1D1F"/>
+                            <TextBlock Text="收到新消息时，播放 Windows 提示音" FontSize="13" Foreground="#596273" Margin="0,3,0,0"/></StackPanel>
+                    </ToggleButton>
+                    <Border Height="1" Background="#F0F0F2" Margin="0,10,0,10"/>
+                    <ToggleButton x:Name="DndCheck" Style="{StaticResource SettingsSwitch}"
+                                  Checked="DndChanged" Unchecked="DndChanged">
+                        <StackPanel>
+                            <TextBlock Text="免打扰时段" FontSize="14" Foreground="#1D1D1F"/>
+                            <TextBlock Text="在设定时段内不弹出 Toast 通知和提示音" FontSize="13" Foreground="#596273" Margin="0,3,0,0"/>
+                        </StackPanel>
+                    </ToggleButton>
+                    <StackPanel x:Name="DndTimes" Orientation="Horizontal" HorizontalAlignment="Left"
+                                Margin="0,10,0,0" IsEnabled="{Binding IsChecked, ElementName=DndCheck}">
+                        <StackPanel.Style>
+                            <Style TargetType="StackPanel">
+                                <Setter Property="Opacity" Value="1"/>
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding IsChecked, ElementName=DndCheck}" Value="False">
+                                        <Setter Property="Opacity" Value="0.35"/>
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </StackPanel.Style>
+                        <TextBlock Text="开始" VerticalAlignment="Center" FontSize="13" Foreground="#6E6E73" Margin="0,0,6,0"/>
+                        <ComboBox x:Name="DndStartTime" Width="83" Height="26" FontSize="13" DisplayMemberPath="Label"
+                                  SelectedValuePath="Minutes" SelectionChanged="DndTimeChanged"/>
+                        <TextBlock Text="结束" VerticalAlignment="Center" FontSize="13" Foreground="#6E6E73" Margin="14,0,6,0"/>
+                        <ComboBox x:Name="DndEndTime" Width="83" Height="26" FontSize="13" DisplayMemberPath="Label"
+                                  SelectedValuePath="Minutes" SelectionChanged="DndTimeChanged"/>
+                    </StackPanel>
+                    <TextBlock x:Name="DndAllDayHint" Text="开始与结束相同，将全天免打扰"
+                               FontSize="12" Foreground="#6E6E73" Margin="0,8,0,0"
+                               Visibility="Collapsed"/>
                 </StackPanel>
-            </ToggleButton>
-        </StackPanel>
-        <StackPanel Margin="0,20,0,0">
-            <TextBlock Text="消息通知" FontSize="15" FontWeight="SemiBold" Foreground="#667085"/>
-            <ToggleButton x:Name="FlashCheck" Style="{StaticResource SettingsSwitch}"
-                          Margin="0,9,0,0" Checked="NotificationChanged" Unchecked="NotificationChanged">
-                <StackPanel><TextBlock Text="任务栏闪烁" FontSize="14" Foreground="#202939"/>
-                    <TextBlock Text="有新消息时，JNest 的任务栏图标会闪烁" FontSize="13" Foreground="#596273" Margin="0,3,0,0"/></StackPanel>
-            </ToggleButton>
-            <ToggleButton x:Name="ToastCheck" Style="{StaticResource SettingsSwitch}"
-                          Margin="0,12,0,0" Checked="NotificationChanged" Unchecked="NotificationChanged">
-                <StackPanel><TextBlock Text="Windows Toast 通知" FontSize="14" Foreground="#202939"/>
-                    <TextBlock Text="JNest 在后台或最小化时弹出系统通知" FontSize="13" Foreground="#596273" Margin="0,3,0,0"/></StackPanel>
-            </ToggleButton>
-            <ToggleButton x:Name="SoundCheck" Style="{StaticResource SettingsSwitch}"
-                          Margin="0,12,0,0" Checked="NotificationChanged" Unchecked="NotificationChanged">
-                <StackPanel><TextBlock Text="新消息提示音" FontSize="14" Foreground="#202939"/>
-                    <TextBlock Text="收到新消息时，播放 Windows 提示音" FontSize="13" Foreground="#596273" Margin="0,3,0,0"/></StackPanel>
-            </ToggleButton>
-            <Border Height="1" Background="#E3E7ED" Margin="0,15,0,13"/>
-            <ToggleButton x:Name="DndCheck" Style="{StaticResource SettingsSwitch}"
-                          Checked="DndChanged" Unchecked="DndChanged">
-                <StackPanel>
-                    <TextBlock Text="免打扰时段" FontSize="14" Foreground="#202939"/>
-                    <TextBlock Text="在设定时段内不弹出 Toast 通知和提示音" FontSize="13" Foreground="#596273" Margin="0,3,0,0"/>
-                </StackPanel>
-            </ToggleButton>
-            <StackPanel x:Name="DndTimes" Orientation="Horizontal" HorizontalAlignment="Left"
-                        Margin="0,12,0,0" IsEnabled="{Binding IsChecked, ElementName=DndCheck}">
-                <StackPanel.Style>
-                    <Style TargetType="StackPanel">
-                        <Setter Property="Opacity" Value="1"/>
-                        <Style.Triggers>
-                            <DataTrigger Binding="{Binding IsChecked, ElementName=DndCheck}" Value="False">
-                                <Setter Property="Opacity" Value="0.35"/>
-                            </DataTrigger>
-                        </Style.Triggers>
-                    </Style>
-                </StackPanel.Style>
-                <TextBlock Text="开始" VerticalAlignment="Center" FontSize="13" Foreground="#667085" Margin="0,0,6,0"/>
-                <ComboBox x:Name="DndStartTime" Width="83" Height="25" FontSize="13" DisplayMemberPath="Label"
-                          SelectedValuePath="Minutes" SelectionChanged="DndTimeChanged"/>
-                <TextBlock Text="结束" VerticalAlignment="Center" FontSize="13" Foreground="#667085" Margin="14,0,6,0"/>
-                <ComboBox x:Name="DndEndTime" Width="83" Height="25" FontSize="13" DisplayMemberPath="Label"
-                          SelectedValuePath="Minutes" SelectionChanged="DndTimeChanged"/>
-            </StackPanel>
-            <TextBlock x:Name="DndAllDayHint" Text="开始与结束相同，将全天免打扰"
-                       FontSize="12" Foreground="#667085" Margin="0,8,0,0"
-                       Visibility="Collapsed"/>
+            </Border>
         </StackPanel>
         </StackPanel>
-        <Grid Grid.Row="1" Margin="0,18,0,0">
+        <Grid Grid.Row="1" Margin="0,16,0,0">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*"/>
                 <ColumnDefinition Width="Auto"/>
                 <ColumnDefinition Width="Auto"/>
             </Grid.ColumnDefinitions>
-            <TextBlock x:Name="SaveStatusText" Text="设置即时生效并自动保存" FontSize="13" Foreground="#667085"
-                       Margin="0,0,12,0" TextWrapping="Wrap" VerticalAlignment="Center"/>
+            <TextBlock x:Name="SaveStatusText" Text="设置即时生效并自动保存" FontSize="13" Foreground="#8E8E93"
+                       Margin="4,0,12,0" TextWrapping="Wrap" VerticalAlignment="Center"/>
             <Button x:Name="RetrySaveButton" Grid.Column="1" Visibility="Collapsed" Content="重试"
                     Style="{StaticResource SettingsCloseButtonStyle}" Width="64" Margin="0,0,8,0" Click="RetrySave_Click"/>
-            <Button Grid.Column="2" Content="关闭" Style="{StaticResource SettingsCloseButtonStyle}" HorizontalAlignment="Right" IsDefault="True" IsCancel="True" Click="Close_Click"/>
+            <Button Grid.Column="2" Content="完成" Style="{StaticResource SettingsCloseButtonStyle}" HorizontalAlignment="Right" IsDefault="True" IsCancel="True" Click="Close_Click"/>
         </Grid>
     </Grid>
 </Window>

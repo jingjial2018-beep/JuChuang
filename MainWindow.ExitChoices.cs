@@ -173,7 +173,16 @@ public partial class MainWindow
                     listGrid.Children.Add(prefixBlock);
                     listGrid.Children.Add(descBlock);
                 }
-                textGroup.Children.Add(listGrid);
+                textGroup.Children.Add(new Border
+                {
+                    Background = new SolidColorBrush(Color.FromRgb(0xF5, 0xF5, 0xF7)),
+                    BorderBrush = new SolidColorBrush(Color.FromRgb(0xE8, 0xEA, 0xEF)),
+                    BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(8),
+                    Padding = new Thickness(14, 9, 14, 9),
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    Child = listGrid
+                });
             }
             else
             {
