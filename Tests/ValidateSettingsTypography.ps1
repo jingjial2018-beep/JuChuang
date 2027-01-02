@@ -149,7 +149,7 @@ if ($versionText -cnotmatch '^([0-9]+\.[0-9]+\.[0-9]+)(?:-beta\.([0-9]+))?$') {
 }
 $baseVersion = [version]$Matches[1]
 $isPrerelease = -not [string]::IsNullOrEmpty($Matches[2])
-$minApprovedVersion = [version]'2.1.2'
+$minApprovedVersion = [version]'2.1.3'
 if ($baseVersion -lt $minApprovedVersion -or ($baseVersion -eq $minApprovedVersion -and $isPrerelease)) {
     throw "Project version '$versionText' regressed below approved baseline $minApprovedVersion"
 }

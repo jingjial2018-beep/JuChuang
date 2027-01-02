@@ -161,7 +161,7 @@ public partial class MainWindow
                     {
                         Text = line[(colonIndex + 1)..],
                         FontSize = 13, LineHeight = 22,
-                        TextWrapping = TextWrapping.Wrap,
+                        TextWrapping = TextWrapping.NoWrap,
                         Foreground = bodyBrush,
                         VerticalAlignment = VerticalAlignment.Top,
                         Margin = new Thickness(0, 0, 0, i < bodyLines.Length - 1 ? 2 : 0)
