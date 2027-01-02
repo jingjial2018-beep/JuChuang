@@ -15,7 +15,7 @@ Windows 11 x64 原生微信 4.x & WhatsApp 多开窗口管理器 · 单层真嵌
 </p>
 
 <p>
-  <a href="https://github.com/jingjial2018-beep/JuChuang/releases/latest"><strong>最新正式版下载（v2.1.2）</strong></a>
+  <a href="https://github.com/jingjial2018-beep/JuChuang/releases/latest"><strong>最新正式版下载（v2.1.3）</strong></a>
   &nbsp;·&nbsp;
   <a href="https://github.com/jingjial2018-beep/JuChuang/releases">历史版本与更新日志</a>
   &nbsp;·&nbsp;
@@ -62,8 +62,8 @@ Windows 11 x64 原生微信 4.x & WhatsApp 多开窗口管理器 · 单层真嵌
 
 | 发布包 | 适用场景 |
 | --- | --- |
-| `JNest-v2.1.2-SelfContained-win-x64.zip` | 自带 .NET 运行时，绿色便携解压即用（推荐大多数用户） |
-| `JNest-v2.1.2-FrameworkDependent-win-x64.zip` | 体积更小，需本机已安装 .NET 10 Desktop Runtime x64 |
+| `JNest-v2.1.3-SelfContained-win-x64.zip` | 自带 .NET 运行时，绿色便携解压即用（推荐大多数用户） |
+| `JNest-v2.1.3-FrameworkDependent-win-x64.zip` | 体积更小，需本机已安装 .NET 10 Desktop Runtime x64 |
 
 ### 使用步骤
 
